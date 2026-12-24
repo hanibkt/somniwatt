@@ -104,3 +104,23 @@ Node-hosted dashboard.
 - **Remote access:** localhost only by default, reached through an SSH tunnel. `install.sh --https`
   listens on port 8443 with a self-signed certificate; agents pin a copy of it (`-ca`). The server
   refuses to listen beyond localhost without a token.
+
+## 0.2: proof before action
+What sets SomniWatt apart: it shows, on the customer's own past data, what sleeping idle nodes
+would have freed and which work would have waited, before anything is touched. This replaces the
+lines above that rule out jobs, actions and a rise-only view. Types are in `internal/api/api.go`.
+
+- **Jobs** (`internal/slurm`): with `-slurm`, the server reads running jobs from Slurm and links each
+  GPU to a job and a team (the Slurm account). Kept: job id, team, start, GPUs. Never kept: user
+  names, job names, commands, scripts, paths. Nothing inside a job, a file or GPU memory is read.
+- **Replay** (`internal/replay`): three policies on the real idle spans of whole nodes. Cautious:
+  sleep after 60 min, 2 nodes warm. Balanced: 30 min, 1 warm. Maximum: 10 min, 0 warm.
+- **Levels** (`internal/levels`): active, warm (kept ready), light (on, no model loaded), deep (could
+  be off). When load rises fast, every idle node is warm.
+- **Actions**: off unless `-allow-actions`, which needs `-slurm` and a token. A person approves each
+  one. Only a node at level deep, with no job, can be put to sleep, and only through Slurm's own
+  power saving, which never stops a running job. SomniWatt never cancels a job.
+- **Carbon** (`internal/carbon`): idle kWh x the yearly average rate of `-country`, or `-carbon-g-per-kwh`.
+- **Flexibility**: GPU power of nodes at level deep, now and in 9 of 10 observed hours. Selling it to a
+  grid operator is a contract the customer makes; SomniWatt only measures it.
+- **Not included**: acting without approval, Kubernetes, reading live grid signals.

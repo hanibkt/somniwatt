@@ -36,6 +36,9 @@ type Input struct {
 	Nodes          []api.Node
 	UtilRise       float64 // change in average fleet utilisation over RiseWindow, in points
 	GPUHourlyPrice float64
+	Currency       string
+	Jobs           []api.Job // empty without Slurm; Nodes already carry JobID and Team
+	Slurm          bool      // Slurm commands make sense here
 }
 
 // Advise applies the rules. Offline nodes get no advice.
