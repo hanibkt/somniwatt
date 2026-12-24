@@ -24,7 +24,7 @@ func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 // open opens the database at path with a price of 1 EUR per GPU second.
 func open(t *testing.T, path string, c *clock) *Store {
 	t.Helper()
-	s, err := Open(path, time.Minute, 3600, "EUR", c.now)
+	s, err := Open(path, Options{IdleAfter: time.Minute, HourlyPrice: 3600, Currency: "EUR", SleepAfter: 30 * time.Minute, WakeTime: 5 * time.Minute}, c.now)
 	if err != nil {
 		t.Fatal(err)
 	}

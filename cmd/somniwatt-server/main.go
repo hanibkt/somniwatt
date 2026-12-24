@@ -1,7 +1,9 @@
-// Command somniwatt-server collects samples and serves advice. It changes nothing.
+// Command somniwatt-server collects samples and serves advice. It changes nothing unless
+// -allow-actions is set and a person approves.
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
@@ -9,9 +11,13 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
+	"github.com/hanibkt/somniwatt/internal/api"
+	"github.com/hanibkt/somniwatt/internal/carbon"
 	"github.com/hanibkt/somniwatt/internal/server"
+	"github.com/hanibkt/somniwatt/internal/slurm"
 	"github.com/hanibkt/somniwatt/internal/tlscert"
 )
 
@@ -25,6 +31,13 @@ func main() {
 	tlsKey := flag.String("tls-key", "", "key file of -tls-cert")
 	makeCert := flag.String("make-cert", "", "write a self-signed server.crt and server.key into this folder and exit")
 	certHost := flag.String("cert-host", "", "extra name or address for -make-cert, besides those of this machine")
+	warm := flag.Int("warm-nodes", 1, "idle nodes to keep ready for the next job")
+	sleepAfter := flag.Duration("sleep-after", 30*time.Minute, "idle time before a node could be put to sleep")
+	wake := flag.Duration("wake-time", 5*time.Minute, "time a node takes to wake, for estimates")
+	country := flag.String("country", "", "two-letter country code, for the CO2 estimate")
+	rate := flag.Float64("carbon-g-per-kwh", 0, "grams of CO2 per kWh, instead of the average of -country")
+	slurmMode := flag.String("slurm", "off", "read running jobs from Slurm: off, on, or sim for a demo")
+	actions := flag.Bool("allow-actions", false, "let a person approve putting idle nodes to sleep through Slurm")
 	flag.Parse()
 	if *makeCert != "" {
 		hosts := tlscert.LocalHosts()
@@ -54,11 +67,45 @@ func main() {
 		log.Fatal("set SOMNIWATT_TOKEN to listen beyond this machine, or use -addr 127.0.0.1:8090")
 	}
 
-	store, err := server.Open(*dbPath, *idleAfter, *hourly, *currency, time.Now)
+	if *warm < 0 || *sleepAfter < 0 || *wake < 0 || !(*rate >= 0 && *rate <= 2000) {
+		log.Fatal("-warm-nodes, -sleep-after, -wake-time and -carbon-g-per-kwh (at most 2000) must not be negative")
+	}
+	var co2 *api.Carbon
+	if *rate > 0 {
+		co2 = &api.Carbon{GPerKWh: *rate, Source: "set by the operator"}
+	} else if *country != "" {
+		r, ok := carbon.Lookup(*country)
+		if !ok {
+			log.Fatalf("no CO2 average for country %q; use -carbon-g-per-kwh", *country)
+		}
+		co2 = &api.Carbon{GPerKWh: r.GPerKWh, Country: strings.ToUpper(*country), Source: r.Source + ", via Our World in Data"}
+	}
+	var jobs slurm.Client
+	switch *slurmMode {
+	case "off":
+	case "on":
+		jobs = slurm.New()
+	case "sim":
+		jobs = slurm.NewSim()
+	default:
+		log.Fatal("-slurm must be off, on or sim")
+	}
+	if *actions && (jobs == nil || token == "") {
+		log.Fatal("-allow-actions needs -slurm and SOMNIWATT_TOKEN")
+	}
+
+	store, err := server.Open(*dbPath, server.Options{
+		IdleAfter: *idleAfter, HourlyPrice: *hourly, Currency: *currency,
+		WarmNodes: *warm, SleepAfter: *sleepAfter, WakeTime: *wake,
+		Carbon: co2, Slurm: jobs, AllowActions: *actions,
+	}, time.Now)
 	if err != nil {
 		log.Fatal(err)
 	}
 
+	if jobs != nil {
+		go store.WatchJobs(context.Background())
+	}
 	srv := &http.Server{
 		Addr:              *addr,
 		Handler:           server.Handler(store, token),

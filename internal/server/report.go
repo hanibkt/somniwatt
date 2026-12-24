@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/hanibkt/somniwatt/internal/api"
 )
 
 const (
@@ -19,7 +21,12 @@ const (
 //go:embed report.html
 var reportHTML string
 
-var reportTemplate = template.Must(template.New("report").Parse(reportHTML))
+var reportTemplate = template.Must(template.New("report").Funcs(template.FuncMap{
+	"n0":      func(v float64) string { return fmt.Sprintf("%.0f", v) },
+	"n1":      func(v float64) string { return fmt.Sprintf("%.1f", v) },
+	"n2":      func(v float64) string { return fmt.Sprintf("%.2f", v) },
+	"minutes": func(sec int64) string { return fmt.Sprintf("%.0f", float64(sec)/60) },
+}).Parse(reportHTML))
 
 // reportRow sums the usage of one GPU, one node or the fleet.
 type reportRow struct {
@@ -60,6 +67,11 @@ type report struct {
 	Total                           reportRow
 	NodeCount                       int
 	Nodes, GPUs                     []reportRow
+	Savings                         api.Savings
+	Teams                           []api.TeamUsage
+	Carbon                          *api.Carbon // IdleKg covers this period
+	Flex                            api.Flex
+	Actions                         bool
 }
 
 // report sums the last days days, starting at a full hour.
@@ -72,10 +84,10 @@ func (s *Store) report(days int) (report, error) {
 		Days:      days,
 		From:      from.Format(layout),
 		To:        now.Format(layout),
-		Price:     strconv.FormatFloat(s.hourlyPrice, 'f', 2, 64),
-		IdleAfter: s.idleAfter.String(),
-		Currency:  s.currency,
-		Total:     reportRow{hourlyPrice: s.hourlyPrice},
+		Price:     strconv.FormatFloat(s.HourlyPrice, 'f', 2, 64),
+		IdleAfter: s.IdleAfter.String(),
+		Currency:  s.Currency,
+		Total:     reportRow{hourlyPrice: s.HourlyPrice},
 	}
 
 	var observed float64
@@ -95,30 +107,60 @@ func (s *Store) report(days int) (report, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		g := reportRow{hourlyPrice: s.hourlyPrice}
+		g := reportRow{hourlyPrice: s.HourlyPrice}
 		if err := rows.Scan(&g.Node, &g.Index, &g.Model, &g.observedS, &g.utilS, &g.idleS, &g.idleK); err != nil {
 			return out, err
 		}
 		out.GPUs = append(out.GPUs, g)
 		if len(out.Nodes) == 0 || out.Nodes[len(out.Nodes)-1].Node != g.Node {
-			out.Nodes = append(out.Nodes, reportRow{Node: g.Node, hourlyPrice: s.hourlyPrice})
+			out.Nodes = append(out.Nodes, reportRow{Node: g.Node, hourlyPrice: s.HourlyPrice})
 		}
 		out.Nodes[len(out.Nodes)-1].add(g)
 		out.Total.add(g)
 	}
 	out.NodeCount = len(out.Nodes)
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close() // the database has one connection
+
+	if out.Savings, err = s.Savings(days); err != nil {
+		return out, err
+	}
+	teams, err := s.Teams(days)
+	if err != nil {
+		return out, err
+	}
+	out.Teams, out.Actions = teams.Items, s.AllowActions
+	if s.Carbon != nil {
+		c := *s.Carbon
+		c.IdleKg = out.Total.idleK * c.GPerKWh / 1000
+		out.Carbon = &c
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out.Flex.TypicalW, out.Flex.Hours, err = s.flex(now)
+	return out, err
+}
+
+// daysParam reads ?days=, or answers 400.
+func daysParam(w http.ResponseWriter, r *http.Request) (int, bool) {
+	q := r.URL.Query().Get("days")
+	if q == "" {
+		return defaultReportDays, true
+	}
+	d, err := strconv.Atoi(q)
+	if err != nil || d < 1 || d > maxReportDays {
+		http.Error(w, "days must be between 1 and 30", http.StatusBadRequest)
+		return 0, false
+	}
+	return d, true
 }
 
 func (s *Store) serveReport(w http.ResponseWriter, r *http.Request) {
-	days := defaultReportDays
-	if q := r.URL.Query().Get("days"); q != "" {
-		d, err := strconv.Atoi(q)
-		if err != nil || d < 1 || d > maxReportDays {
-			http.Error(w, "days must be between 1 and 30", http.StatusBadRequest)
-			return
-		}
-		days = d
+	days, ok := daysParam(w, r)
+	if !ok {
+		return
 	}
 	var page bytes.Buffer
 	data, err := s.report(days)

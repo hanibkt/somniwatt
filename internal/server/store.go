@@ -13,6 +13,8 @@ import (
 
 	"github.com/hanibkt/somniwatt/internal/advisor"
 	"github.com/hanibkt/somniwatt/internal/api"
+	"github.com/hanibkt/somniwatt/internal/levels"
+	"github.com/hanibkt/somniwatt/internal/slurm"
 )
 
 const (
@@ -36,40 +38,77 @@ type utilSample struct {
 }
 
 type nodeState struct {
-	seen   time.Time
-	gpus   []gpuState
-	recent []utilSample // the last advisor.RiseWindow
+	seen    time.Time
+	gpus    []gpuState
+	recent  []utilSample // the last advisor.RiseWindow
+	restKWh float64      // energy since the whole node stopped working
+}
+
+// restSince is when the last working GPU of the node stopped, zero if one works.
+func (n *nodeState) restSince() time.Time {
+	var t time.Time
+	for _, g := range n.gpus {
+		if g.belowSince.IsZero() {
+			return time.Time{}
+		}
+		if g.belowSince.After(t) {
+			t = g.belowSince
+		}
+	}
+	return t
+}
+
+// Options are the operator's settings.
+type Options struct {
+	IdleAfter    time.Duration
+	HourlyPrice  float64
+	Currency     string
+	WarmNodes    int           // idle nodes kept ready
+	SleepAfter   time.Duration // idle time before a node could be off
+	WakeTime     time.Duration // assumed time to wake a node
+	Carbon       *api.Carbon   // rate only; nil without one
+	Slurm        slurm.Client  // nil without Slurm
+	AllowActions bool
 }
 
 // Store is the server's memory and database. It is safe for concurrent use.
 type Store struct {
-	mu          sync.Mutex
-	db          *sql.DB
-	now         func() time.Time
-	idleAfter   time.Duration
-	hourlyPrice float64
-	currency    string
-	nodes       map[string]*nodeState
-	covered     time.Time // end of the last time counted as observed
-	pruned      time.Time
+	Options
+	mu      sync.Mutex
+	db      *sql.DB
+	now     func() time.Time
+	nodes   map[string]*nodeState
+	covered time.Time // end of the last time counted as observed
+	pruned  time.Time
+
+	jobs   map[api.GPURef]api.Job // by short node name
+	jobsAt time.Time              // last successful reading
+	asleep map[string]bool        // nodes put to sleep and not seen since
+
+	flexW     float64 // cached, see flex
+	flexHours int
+	flexAt    time.Time
 }
 
 // Open opens or creates the database at path. now is the clock; agent clocks
 // are not trusted.
-func Open(path string, idleAfter time.Duration, hourlyPrice float64, currency string, now func() time.Time) (*Store, error) {
+func Open(path string, o Options, now func() time.Time) (*Store, error) {
 	db, err := openDB(path)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{
-		db:          db,
-		now:         now,
-		idleAfter:   idleAfter,
-		hourlyPrice: hourlyPrice,
-		currency:    currency,
-		nodes:       map[string]*nodeState{},
+		Options: o,
+		db:      db,
+		now:     now,
+		nodes:   map[string]*nodeState{},
+		asleep:  map[string]bool{},
 	}
-	if err := s.pruneDB(now()); err != nil {
+	err = s.pruneDB(now())
+	if err == nil {
+		err = s.loadAsleep()
+	}
+	if err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -110,9 +149,16 @@ func (s *Store) Add(r api.Report) error {
 	observed := !n.seen.IsZero() && gap <= offlineAfter
 	before := map[string]time.Time{}
 	var usage []gpuUsage
+	var rest *restSpan
 	fleetSeconds := 0.0
 	if observed {
-		usage = s.usage(n, gap)
+		usage = s.usage(r.Node, n, gap)
+		if since := n.restSince(); !since.IsZero() {
+			for _, g := range n.gpus {
+				n.restKWh += gap.Hours() * g.PowerW / 1000
+			}
+			rest = &restSpan{start: since, gpus: len(n.gpus), kWh: n.restKWh}
+		}
 		// Nodes report in parallel: time already covered is not counted twice.
 		from := n.seen
 		if s.covered.After(from) {
@@ -139,7 +185,15 @@ func (s *Store) Add(r api.Report) error {
 	}
 	slices.SortFunc(gpus, func(a, b gpuState) int { return a.Index - b.Index })
 	n.gpus, n.seen = gpus, now
+	delete(s.asleep, r.Node)
 
+	// A rest ends when work comes back, or starts again when another GPU stops later.
+	if since := n.restSince(); rest == nil || !since.Equal(rest.start) {
+		n.restKWh = 0
+		if rest != nil {
+			rest.resumed = true
+		}
+	}
 	if !observed {
 		n.recent = nil
 	}
@@ -154,17 +208,17 @@ func (s *Store) Add(r api.Report) error {
 	}
 	n.recent = n.recent[old:]
 
-	return s.save(now, r.Node, usage, fleetSeconds, s.point(now))
+	return s.save(now, r.Node, usage, rest, fleetSeconds, s.point(now))
 }
 
 // usage is what each GPU of a node did since its last sample, taking the values
 // of that sample. Idle time counts only for GPUs that were idle by then.
-func (s *Store) usage(n *nodeState, gap time.Duration) []gpuUsage {
+func (s *Store) usage(node string, n *nodeState, gap time.Duration) []gpuUsage {
 	out := make([]gpuUsage, len(n.gpus))
 	for i, g := range n.gpus {
 		u := gpuUsage{gpu: key(g.GPU), index: g.Index, name: g.Name,
-			seconds: gap.Seconds(), utilS: g.UtilPct * gap.Seconds()}
-		if advisor.State(g.UtilPct, g.belowSince, n.seen, s.idleAfter) == api.StateIdle {
+			seconds: gap.Seconds(), utilS: g.UtilPct * gap.Seconds(), team: s.job(node, g.Index).Team}
+		if advisor.State(g.UtilPct, g.belowSince, n.seen, s.IdleAfter) == api.StateIdle {
 			u.idleS = gap.Seconds()
 			u.idleKWh = gap.Hours() * g.PowerW / 1000
 		}
@@ -194,7 +248,7 @@ func (s *Store) point(now time.Time) api.Point {
 			util += g.UtilPct
 			count++
 			p.PowerW += g.PowerW
-			if advisor.State(g.UtilPct, g.belowSince, now, s.idleAfter) == api.StateIdle {
+			if advisor.State(g.UtilPct, g.belowSince, now, s.IdleAfter) == api.StateIdle {
 				p.IdleGPUs++
 			}
 		}
@@ -206,7 +260,7 @@ func (s *Store) point(now time.Time) api.Point {
 }
 
 // snapshot lists all nodes, sorted by name. The caller holds the lock.
-func (s *Store) snapshot(now time.Time) []api.Node {
+func (s *Store) snapshot(now time.Time, rising bool) []api.Node {
 	nodes := []api.Node{}
 	for name, n := range s.nodes {
 		out := api.Node{Name: name, State: api.StateIdle, GPUs: []api.GPUStatus{}}
@@ -217,9 +271,13 @@ func (s *Store) snapshot(now time.Time) []api.Node {
 			at = n.seen
 		}
 		for _, g := range n.gpus {
-			st := api.GPUStatus{GPU: g.GPU, State: advisor.State(g.UtilPct, g.belowSince, at, s.idleAfter)}
+			st := api.GPUStatus{GPU: g.GPU, State: advisor.State(g.UtilPct, g.belowSince, at, s.IdleAfter)}
 			if !g.belowSince.IsZero() && !offline {
 				st.IdleSinceSec = int64(now.Sub(g.belowSince).Seconds())
+			}
+			if !offline {
+				job := s.job(name, g.Index)
+				st.JobID, st.Team = job.ID, job.Team
 			}
 			if st.State != api.StateIdle {
 				out.State = api.StateActive
@@ -231,7 +289,16 @@ func (s *Store) snapshot(now time.Time) []api.Node {
 		}
 		nodes = append(nodes, out)
 	}
+	for name := range s.asleep {
+		if s.nodes[name] == nil {
+			nodes = append(nodes, api.Node{Name: name, State: api.StateOffline, GPUs: []api.GPUStatus{}})
+		}
+	}
 	slices.SortFunc(nodes, func(a, b api.Node) int { return strings.Compare(a.Name, b.Name) })
+	level := levels.Assign(nodes, rising, levels.Config{WarmNodes: s.WarmNodes, DeepAfter: s.SleepAfter})
+	for i := range nodes {
+		nodes[i].Level = level[nodes[i].Name]
+	}
 	return nodes
 }
 
@@ -242,7 +309,8 @@ func (s *Store) Overview() (api.Overview, error) {
 	now := s.now()
 	s.prune(now)
 
-	o := api.Overview{UpdatedAt: now.UTC(), Currency: s.currency, GPUHourlyPrice: s.hourlyPrice, Nodes: s.snapshot(now)}
+	o := api.Overview{UpdatedAt: now.UTC(), Currency: s.Currency, GPUHourlyPrice: s.HourlyPrice,
+		Nodes: s.snapshot(now, s.rise(now) >= advisor.RisePoints), Slurm: s.slurmState(now), ActionsAllowed: s.AllowActions}
 	t := &o.Totals
 	for _, n := range o.Nodes {
 		if n.State == api.StateOffline {
@@ -251,6 +319,9 @@ func (s *Store) Overview() (api.Overview, error) {
 		for _, g := range n.GPUs {
 			t.GPUs++
 			t.PowerW += g.PowerW
+			if n.Level == api.LevelDeep {
+				o.Flex.NowW += g.PowerW
+			}
 			if g.State == api.StateIdle {
 				t.Idle++
 			} else {
@@ -258,12 +329,21 @@ func (s *Store) Overview() (api.Overview, error) {
 			}
 		}
 	}
-	t.IdleCostPerHour = float64(t.Idle) * s.hourlyPrice
+	t.IdleCostPerHour = float64(t.Idle) * s.HourlyPrice
 	var observed, idle float64
 	err := s.db.QueryRow(`SELECT total(observed_s), total(idle_s), total(idle_kwh) FROM fleet WHERE hour >= ?`,
 		oldestHour(now)).Scan(&observed, &idle, &t.IdleKWh)
-	t.WastedCost = idle / 3600 * s.hourlyPrice
+	t.WastedCost = idle / 3600 * s.HourlyPrice
 	t.ObservedSec = int64(observed)
+	if err != nil {
+		return o, err
+	}
+	if s.Carbon != nil {
+		c := *s.Carbon
+		c.IdleKg = t.IdleKWh * c.GPerKWh / 1000
+		o.Carbon = &c
+	}
+	o.Flex.TypicalW, o.Flex.Hours, err = s.flex(now)
 	return o, err
 }
 
@@ -273,7 +353,19 @@ func (s *Store) Recommendations() api.Recommendations {
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
+	rise := s.rise(now)
+	return api.Recommendations{Items: advisor.Advise(advisor.Input{
+		Nodes:          s.snapshot(now, rise >= advisor.RisePoints),
+		UtilRise:       rise,
+		GPUHourlyPrice: s.HourlyPrice,
+		Currency:       s.Currency,
+		Jobs:           s.jobList(),
+		Slurm:          s.Slurm != nil,
+	})}
+}
 
+// rise is the change in average utilisation over advisor.RiseWindow, in points.
+func (s *Store) rise(now time.Time) float64 {
 	// The rise compares each online node with itself, so that a node joining or
 	// leaving does not look like a change in load.
 	var rise float64
@@ -294,9 +386,5 @@ func (s *Store) Recommendations() api.Recommendations {
 	if count > 0 {
 		rise /= float64(count)
 	}
-	return api.Recommendations{Items: advisor.Advise(advisor.Input{
-		Nodes:          s.snapshot(now),
-		UtilRise:       rise,
-		GPUHourlyPrice: s.hourlyPrice,
-	})}
+	return rise
 }

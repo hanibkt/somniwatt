@@ -47,6 +47,27 @@ sudo ./install.sh
 [ "$before" = "$(sha256sum /etc/somniwatt/tls/server.crt)" ]
 check "https://$ip:8443" --cacert /etc/somniwatt/tls/server.crt
 
+echo "== Slurm, with a made-up scontrol: private fields must not come out"
+sudo tee /usr/local/bin/scontrol >/dev/null <<'FAKE'
+#!/bin/sh
+echo "JobId=77 JobName=secret-project UserId=alice(1001) GroupId=lab(100) Account=vision JobState=RUNNING StartTime=2026-01-01T10:00:00 NodeList=sim-node-1 BatchHost=sim-node-1 Nodes=sim-node-1 CPU_IDs=0-3 Mem=0 GRES=gpu:a100:4(IDX:0-3) Command=/home/alice/secret.sh WorkDir=/home/alice"
+FAKE
+sudo chmod 755 /usr/local/bin/scontrol
+sudo ./install.sh --slurm --country FR
+check "https://$ip:8443" --cacert /etc/somniwatt/tls/server.crt
+sleep 3
+api() { curl -sf --cacert /etc/somniwatt/tls/server.crt -u "ci:$token" "https://$ip:8443/v1/$1"; }
+api overview | jq -e '.slurm == "ok" and .carbon.gPerKWh > 0 and .actionsAllowed == false and any(.nodes[].gpus[]; .team == "vision")' >/dev/null
+for page in overview recommendations teams savings actions "report?days=1"; do
+	api "$page" >"/tmp/sw-page"
+	! grep -qi 'alice\|secret' /tmp/sw-page || { echo "private data in $page" >&2; exit 1; }
+done
+! sudo grep -aqi 'alice\|secret-project' /var/lib/somniwatt/somniwatt.db* || { echo "private data in the database" >&2; exit 1; }
+! sudo journalctl -u somniwatt-server --no-pager | grep -qi 'alice\|secret-project' || { echo "private data in the log" >&2; exit 1; }
+sudo rm /usr/local/bin/scontrol
+sudo ./install.sh --no-slurm
+echo "ok: no private data"
+
 echo "== back to local only, then remove"
 sudo ./install.sh --local-only
 check http://127.0.0.1:8090

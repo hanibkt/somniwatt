@@ -18,6 +18,7 @@ const (
 
 // points is the fleet over time, one row per pointStep. usage (per GPU) and
 // fleet are sums per hour, so their size does not depend on the agent interval.
+// rests are the times a whole node did no work, in unix seconds.
 const schema = `
 CREATE TABLE IF NOT EXISTS points (
 	bucket INTEGER PRIMARY KEY, t INTEGER NOT NULL,
@@ -30,6 +31,17 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS fleet (
 	hour INTEGER PRIMARY KEY,
 	observed_s REAL NOT NULL, idle_s REAL NOT NULL, idle_kwh REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS rests (
+	node TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+	gpus INTEGER NOT NULL, kwh REAL NOT NULL, resumed INTEGER NOT NULL,
+	PRIMARY KEY (node, start)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS teams (
+	hour INTEGER NOT NULL, team TEXT NOT NULL,
+	gpu_s REAL NOT NULL, idle_s REAL NOT NULL,
+	PRIMARY KEY (hour, team)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS actions (
+	t INTEGER NOT NULL, node TEXT NOT NULL, kind TEXT NOT NULL,
+	state TEXT NOT NULL, error TEXT NOT NULL);
 `
 
 func openDB(path string) (*sql.DB, error) {
@@ -53,11 +65,23 @@ type gpuUsage struct {
 	index                          int
 	name                           string
 	seconds, utilS, idleS, idleKWh float64
+	team                           string // empty without a Slurm job
+}
+
+// minRest is the shortest rest worth storing: no replayed policy sleeps sooner.
+const minRest = 10 * time.Minute
+
+// restSpan is a time during which no GPU of a node did any work.
+type restSpan struct {
+	start   time.Time
+	gpus    int
+	kWh     float64
+	resumed bool
 }
 
 // save writes one report's effect in one transaction. fleetSeconds is the time
 // that no earlier report has covered.
-func (s *Store) save(now time.Time, node string, usage []gpuUsage, fleetSeconds float64, p api.Point) error {
+func (s *Store) save(now time.Time, node string, usage []gpuUsage, rest *restSpan, fleetSeconds float64, p api.Point) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -74,6 +98,22 @@ func (s *Store) save(now time.Time, node string, usage []gpuUsage, fleetSeconds 
 			observed_s = observed_s + excluded.observed_s, util_s = util_s + excluded.util_s,
 			idle_s = idle_s + excluded.idle_s, idle_kwh = idle_kwh + excluded.idle_kwh`,
 			hour, node, u.gpu, u.index, u.name, u.seconds, u.utilS, u.idleS, u.idleKWh); err != nil {
+			return err
+		}
+	}
+	for _, u := range usage {
+		if u.team == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO teams VALUES (?, ?, ?, ?)
+			ON CONFLICT DO UPDATE SET gpu_s = gpu_s + excluded.gpu_s, idle_s = idle_s + excluded.idle_s`,
+			hour, u.team, u.seconds, u.idleS); err != nil {
+			return err
+		}
+	}
+	if rest != nil && now.Sub(rest.start) >= minRest {
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO rests VALUES (?, ?, ?, ?, ?, ?)`,
+			node, rest.start.Unix(), now.Unix(), rest.gpus, rest.kWh, rest.resumed); err != nil {
 			return err
 		}
 	}
@@ -107,6 +147,9 @@ func (s *Store) pruneDB(now time.Time) error {
 		`DELETE FROM points WHERE bucket < ?`: now.Add(-dataRetention).Unix(),
 		`DELETE FROM usage WHERE hour < ?`:    oldestHour(now),
 		`DELETE FROM fleet WHERE hour < ?`:    oldestHour(now),
+		`DELETE FROM teams WHERE hour < ?`:    oldestHour(now),
+		`DELETE FROM rests WHERE end < ?`:     oldestHour(now),
+		`DELETE FROM actions WHERE t < ?`:     now.Add(-dataRetention).Unix(),
 	} {
 		if _, err := s.db.Exec(query, limit); err != nil {
 			return err

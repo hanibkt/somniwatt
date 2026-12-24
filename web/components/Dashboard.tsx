@@ -1,14 +1,17 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { Dashboard as Data, DashboardError } from "@/lib/types";
+import { useCallback, useEffect, useState } from "react";
+import type { Dashboard as Data, DashboardError, Extras } from "@/lib/types";
 import { clock } from "@/lib/format";
 import Summary from "./Summary";
 import Advice from "./Advice";
 import History from "./History";
 import Nodes from "./Nodes";
+import Savings from "./Savings";
+import Teams from "./Teams";
 
 const REFRESH_MS = 5000;
+const EXTRAS_MS = 60_000;
 
 const ERRORS: Record<DashboardError, { title: string; help: string }> = {
   unreachable: {
@@ -25,6 +28,14 @@ const ERRORS: Record<DashboardError, { title: string; help: string }> = {
   },
 };
 
+async function get<T>(path: string): Promise<T> {
+  const res = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw res.status === 401 ? "unauthorized" : "bad_response";
+  return res.json().catch(() => {
+    throw "bad_response";
+  });
+}
+
 export default function Dashboard() {
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<DashboardError | null>(null);
@@ -33,14 +44,6 @@ export default function Dashboard() {
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
-
-    async function get<T>(path: string): Promise<T> {
-      const res = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
-      if (!res.ok) throw res.status === 401 ? "unauthorized" : "bad_response";
-      return res.json().catch(() => {
-        throw "bad_response";
-      });
-    }
 
     // The next request is scheduled after the previous one ends, so they never pile up.
     async function load() {
@@ -69,6 +72,28 @@ export default function Dashboard() {
     };
   }, []);
 
+  const [extras, setExtras] = useState<Extras>({ savings: null, teams: null, actions: null });
+
+  // Secondary answers: a failure keeps what is already shown and never affects the rest of the page.
+  const loadExtra = useCallback(async <K extends keyof Extras>(key: K, path: string) => {
+    try {
+      const value = await get<Extras[K]>(path);
+      if (value) setExtras((old) => ({ ...old, [key]: value }));
+    } catch {}
+  }, []);
+  const loadActions = useCallback(() => loadExtra("actions", "/v1/actions"), [loadExtra]);
+
+  useEffect(() => {
+    const load = () => {
+      loadExtra("savings", "/v1/savings?days=14");
+      loadExtra("teams", "/v1/teams");
+      loadActions();
+    };
+    load();
+    const timer = setInterval(load, EXTRAS_MS);
+    return () => clearInterval(timer);
+  }, [loadExtra, loadActions]);
+
   const nodes = data?.overview.nodes ?? [];
 
   return (
@@ -86,7 +111,7 @@ export default function Dashboard() {
               ? `Updated ${clock(receivedAt)}`
               : "Connecting"}
           <span className="sep"> · </span>
-          <span>Observe only, nothing is changed</span>
+          <span>{data?.overview.actionsAllowed ? "Acts only when you approve" : "Observe only, nothing is changed"}</span>
         </p>
       </header>
 
@@ -117,9 +142,21 @@ export default function Dashboard() {
         {data && nodes.length > 0 && (
           <div className={error ? "stale" : undefined}>
             <Summary overview={data.overview} />
-            <Advice items={data.recommendations.items ?? []} currency={data.overview.currency} />
+            <Savings savings={extras.savings} currency={data.overview.currency} />
+            <Advice
+              items={data.recommendations.items ?? []}
+              currency={data.overview.currency}
+              actionsAllowed={data.overview.actionsAllowed}
+            />
+            <Teams slurm={data.overview.slurm} items={extras.teams?.items ?? []} currency={data.overview.currency} />
             <History points={data.history.points ?? []} />
-            <Nodes nodes={nodes} />
+            <Nodes
+              nodes={nodes}
+              actionsAllowed={data.overview.actionsAllowed}
+              wakeSec={extras.savings?.wakeSec || 300}
+              actions={extras.actions?.items ?? []}
+              onSent={loadActions}
+            />
           </div>
         )}
       </main>

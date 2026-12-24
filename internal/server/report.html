@@ -33,10 +33,30 @@ h2 { break-after: avoid; }
 <tr><td>Idle GPU hours</td><td>{{.Total.IdleHours}} of {{.Total.ObservedHours}} observed GPU hours ({{.Total.IdleShare}} %)</td></tr>
 <tr><td>Idle cost (estimate)</td><td>{{.Total.IdleCost}} {{.Currency}}</td></tr>
 <tr><td>Energy drawn while idle (estimate)</td><td>{{.Total.IdleKWh}} kWh</td></tr>
-<tr><td>Price per GPU hour used</td><td>{{.Price}} {{.Currency}}</td></tr>
+{{if .Carbon}}<tr><td>CO2 of that energy (estimate)</td><td>{{n1 .Carbon.IdleKg}} kg, at {{n0 .Carbon.GPerKWh}} g per kWh ({{.Carbon.Source}})</td></tr>
+{{end}}{{if ge .Flex.Hours 24}}<tr><td>Power that could be cut in 9 of 10 hours</td><td>{{n0 .Flex.TypicalW}} W, last 14 days</td></tr>
+{{end}}<tr><td>Price per GPU hour used</td><td>{{.Price}} {{.Currency}}</td></tr>
 </tbody>
 </table>
 {{if .GPUs}}
+<h2>What if idle machines had slept</h2>
+<p>Replayed on what really happened in this period. Nothing was switched off.</p>
+<table>
+<thead><tr><th>Policy</th><th>Sleep after</th><th>Machines kept ready</th><th>GPU hours freed</th><th>Worth, {{.Currency}}</th><th>GPU energy avoided, kWh</th>{{if .Carbon}}<th>CO2 avoided, kg</th>{{end}}<th>Work that would have waited</th></tr></thead>
+<tbody>
+{{range .Savings.Scenarios}}<tr><td>{{.Name}}</td><td>{{.SleepAfterMin}} min</td><td>{{.WarmNodes}}</td><td>{{n1 .FreedGPUHours}}</td><td>{{n2 .Value}}</td><td>{{n1 .KWh}}</td>{{if $.Carbon}}<td>{{n1 .CO2Kg}}</td>{{end}}<td>{{.Delayed}} of {{$.Savings.Returns}}{{if .Delayed}}, {{minutes .LongestWaitSec}} min at most{{end}}</td></tr>
+{{end}}</tbody>
+</table>
+<p class="sub">The worth is real only if the freed hours are sold, rented out or used by other work.</p>
+{{if .Teams}}
+<h2>Per team</h2>
+<table>
+<thead><tr><th>Team (Slurm account)</th><th>GPU hours held</th><th>Not used</th><th>Cost of unused hours, {{.Currency}}</th></tr></thead>
+<tbody>
+{{range .Teams}}<tr><td>{{.Team}}</td><td>{{n1 .GPUHours}}</td><td>{{n1 .IdleGPUHours}}</td><td>{{n2 .IdleCost}}</td></tr>
+{{end}}</tbody>
+</table>
+{{end}}
 <h2>Per node</h2>
 <table>
 <thead><tr><th>Node</th><th>GPUs</th><th>Observed GPU hours</th><th>Avg. utilisation</th><th>Idle GPU hours</th><th>Idle cost, {{.Currency}} (est.)</th><th>Idle energy, kWh (est.)</th></tr></thead>
@@ -57,17 +77,20 @@ h2 { break-after: avoid; }
 {{end}}
 <h2>Method</h2>
 <ul>
-<li>An agent on each node reads every GPU at a fixed interval. SomniWatt only observes; it changes nothing on any machine.</li>
+<li>An agent on each node reads every GPU at a fixed interval. {{if .Actions}}A machine is only put to sleep or woken when a person approves it.{{else}}SomniWatt only observes; it changes nothing on any machine.{{end}}</li>
 <li>A GPU counts as idle once its utilisation has stayed below 5 % for {{.IdleAfter}}. The time before that is not counted as idle.</li>
 <li>Each reading stands for the time until the next one. Gaps of more than 30 seconds (server or node offline, or a restart) are never counted.</li>
 <li>Idle cost is idle GPU hours multiplied by the price above. Idle energy is the power the GPU reported while idle, over that time.</li>
+<li>The replay looks at whole machines on which no GPU worked for 10 minutes or more. Waking a machine is assumed to take {{minutes .Savings.WakeSec}} minutes, and that time is taken off the freed hours.</li>
+{{if .Teams}}<li>From Slurm, SomniWatt keeps the job number, the team, the start time and the GPUs held. It does not keep user names, job names, commands or files.</li>
+{{end}}
 </ul>
 
 <h2>Limits</h2>
 <ul>
 <li>Costs and energy are estimates. The price is a setting, not taken from an invoice.</li>
 <li>Idle cost is not a saving. Money is saved only if the machine is actually released or switched off.</li>
-<li>Energy covers the GPUs only, not the rest of the server or cooling.</li>
+<li>Energy and CO2 cover the GPUs only, not the rest of the server or cooling. CO2 uses a yearly average, not the hour by hour mix.</li>
 <li>Utilisation is what the NVIDIA driver reports: the share of time the GPU was running work, not how well it was used.</li>
 <li>Results say nothing about time that was not observed. Data older than 30 days is deleted, and totals are kept by the hour.</li>
 </ul>

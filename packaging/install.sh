@@ -13,7 +13,8 @@ usage() {
 	cat <<USAGE
 Usage:
   sudo ./install.sh [--addr HOST:PORT] [--gpu-hourly-price N]
-                    [--currency CODE] [--token-file FILE]
+                    [--currency CODE] [--country CODE] [--token-file FILE]
+                    [--slurm [--allow-actions]] [--no-slurm]
       Install server and agent on this machine. Without --currency it is
       guessed from the time zone: GBP, EUR or USD.
   sudo ./install.sh --https [--public-host NAME] [...]
@@ -42,6 +43,9 @@ addr=
 server=
 price=
 currency=
+country=
+slurm=
+actions=
 https=
 public_host=
 ca=
@@ -53,14 +57,18 @@ while [ $# -gt 0 ]; do
 	--purge) purge=1 ;;
 	--agent-only) agent_only=1 ;;
 	--https) https=1 ;;
+	--slurm) slurm=on ;;
+	--no-slurm) slurm=off ;;
+	--allow-actions) actions=true ;;
 	--local-only) https=0 ;;
-	--addr | --server | --gpu-hourly-price | --currency | --public-host | --ca | --token-file)
+	--addr | --server | --gpu-hourly-price | --currency | --country | --public-host | --ca | --token-file)
 		[ $# -ge 2 ] || die "$1 needs a value"
 		case $1 in
 		--addr) addr=$2 ;;
 		--server) server=$2 ;;
 		--gpu-hourly-price) price=$2 ;;
 		--currency) currency=$2 ;;
+		--country) country=$2 ;;
 		--public-host) public_host=$2 ;;
 		--ca) ca=$2 ;;
 		--token-file) token_file=$2 ;;
@@ -81,8 +89,8 @@ done
 
 [ "$purge" = 0 ] || [ "$action" = uninstall ] || die "--purge only works with uninstall"
 [ -z "$server" ] || [ "$agent_only" = 1 ] || die "--server only works with --agent-only"
-if [ "$agent_only" = 1 ] && [ -n "$addr$price$currency$https$public_host" ]; then
-	die "--addr, --gpu-hourly-price, --currency, --https, --local-only and --public-host are server settings"
+if [ "$agent_only" = 1 ] && [ -n "$addr$price$currency$country$slurm$actions$https$public_host" ]; then
+	die "--addr, --gpu-hourly-price, --currency, --country, --slurm, --no-slurm, --allow-actions, --https, --local-only and --public-host are server settings"
 fi
 [ -z "$ca" ] || [ "$agent_only" = 1 ] || die "--ca only works with --agent-only"
 [ -z "$ca" ] || [ -r "$ca" ] || die "cannot read $ca"
@@ -182,8 +190,28 @@ else
 	[A-Z][A-Z][A-Z]) ;;
 	*) die "--currency must be a 3-letter code such as USD, EUR or GBP" ;;
 	esac
+	[ -n "$country" ] || country=$(setting "$ETC/server.env" SOMNIWATT_COUNTRY)
+	case $country in
+	'' | [A-Za-z][A-Za-z]) ;;
+	*) die "--country must be a 2-letter code such as FR" ;;
+	esac
+	# Approving actions is never kept by accident: --slurm without --allow-actions ends it.
+	if [ -z "$slurm" ]; then
+		slurm=$(setting "$ETC/server.env" SOMNIWATT_SLURM)
+		[ -n "$actions" ] || actions=$(setting "$ETC/server.env" SOMNIWATT_ALLOW_ACTIONS)
+	fi
+	[ -n "$slurm" ] || slurm=off
+	[ -n "$actions" ] || actions=false
+	[ "$actions" = false ] || [ "$slurm" = on ] || die "--allow-actions needs --slurm"
+	[ "$slurm" = off ] || command -v scontrol >/dev/null 2>&1 || die "--slurm needs the scontrol command on this machine"
 	idle=$(setting "$ETC/server.env" SOMNIWATT_IDLE_AFTER)
 	[ -n "$idle" ] || idle=10m
+	warm=$(setting "$ETC/server.env" SOMNIWATT_WARM_NODES)
+	sleep_after=$(setting "$ETC/server.env" SOMNIWATT_SLEEP_AFTER)
+	wake=$(setting "$ETC/server.env" SOMNIWATT_WAKE_TIME)
+	[ -n "$warm" ] || warm=1
+	[ -n "$sleep_after" ] || sleep_after=30m
+	[ -n "$wake" ] || wake=5m
 	case $addr in
 	*[!]A-Za-z0-9.:[-]*) die "--addr has characters that are not allowed" ;;
 	*:*) ;;
@@ -274,6 +302,12 @@ else
 SOMNIWATT_ADDR=$addr
 SOMNIWATT_GPU_HOURLY_PRICE=$price
 SOMNIWATT_CURRENCY=$currency
+SOMNIWATT_COUNTRY=$country
+SOMNIWATT_SLURM=$slurm
+SOMNIWATT_ALLOW_ACTIONS=$actions
+SOMNIWATT_WARM_NODES=$warm
+SOMNIWATT_SLEEP_AFTER=$sleep_after
+SOMNIWATT_WAKE_TIME=$wake
 SOMNIWATT_IDLE_AFTER=$idle
 SOMNIWATT_TLS_CERT=$tls_cert
 SOMNIWATT_TLS_KEY=$tls_key
@@ -300,7 +334,7 @@ User=$USER_NAME
 Group=$USER_NAME
 EnvironmentFile=$ETC/token.env
 EnvironmentFile=$ETC/server.env
-ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-price \${SOMNIWATT_GPU_HOURLY_PRICE} -currency \${SOMNIWATT_CURRENCY} -tls-cert \${SOMNIWATT_TLS_CERT} -tls-key \${SOMNIWATT_TLS_KEY}
+ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-price \${SOMNIWATT_GPU_HOURLY_PRICE} -currency \${SOMNIWATT_CURRENCY} -country \${SOMNIWATT_COUNTRY} -slurm \${SOMNIWATT_SLURM} -allow-actions=\${SOMNIWATT_ALLOW_ACTIONS} -warm-nodes \${SOMNIWATT_WARM_NODES} -sleep-after \${SOMNIWATT_SLEEP_AFTER} -wake-time \${SOMNIWATT_WAKE_TIME} -tls-cert \${SOMNIWATT_TLS_CERT} -tls-key \${SOMNIWATT_TLS_KEY}
 WorkingDirectory=$DATA
 Restart=on-failure
 RestartSec=5
@@ -417,6 +451,12 @@ else
 	fi
 	[ "$new_token" = 0 ] || echo "A new access token was generated."
 	echo "Estimates use $price $currency per GPU hour. Set yours: --gpu-hourly-price, --currency."
+	if [ "$slurm" = on ]; then
+		echo "Reads running jobs from Slurm: job number, team, start and GPUs only."
+		if [ "$actions" = true ]; then
+			echo "Approved actions are on. The Slurm user $USER_NAME must be an operator for them to work."
+		fi
+	fi
 	echo "Read the token: sudo cat $ETC/token.env"
 	echo "Sign in with any user name and the token as password."
 fi

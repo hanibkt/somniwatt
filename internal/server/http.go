@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -24,7 +25,8 @@ const (
 )
 
 // Handler serves the API and the dashboard. With a non-empty token, reading
-// needs it as a Basic password or Bearer token, and writing as a Bearer token.
+// needs it as a Basic password or Bearer token, and sending samples as a Bearer
+// token. Actions take the password too, but only from the dashboard itself.
 func Handler(s *Store, token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/samples", func(w http.ResponseWriter, r *http.Request) {
@@ -69,6 +71,40 @@ func Handler(s *Store, token string) http.Handler {
 	mux.HandleFunc("GET /v1/recommendations", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, s.Recommendations())
 	})
+	mux.HandleFunc("GET /v1/savings", func(w http.ResponseWriter, r *http.Request) {
+		days, ok := daysParam(w, r)
+		if !ok {
+			return
+		}
+		v, err := s.Savings(days)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("GET /v1/teams", func(w http.ResponseWriter, _ *http.Request) {
+		v, err := s.Teams(maxReportDays)
+		reply(w, v, err)
+	})
+	mux.HandleFunc("GET /v1/actions", func(w http.ResponseWriter, _ *http.Request) {
+		v, err := s.Actions()
+		reply(w, v, err)
+	})
+	mux.HandleFunc("POST /v1/actions", func(w http.ResponseWriter, r *http.Request) {
+		if !fromDashboard(r) {
+			http.Error(w, "actions must come from the dashboard", http.StatusForbidden)
+			return
+		}
+		var req api.ActionRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		a, err := s.Act(context.WithoutCancel(r.Context()), req)
+		if isRefused(err) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		reply(w, a, err)
+	})
 	mux.HandleFunc("GET /v1/report", s.serveReport)
 	mux.Handle("GET /", webui.Handler())
 
@@ -76,6 +112,13 @@ func Handler(s *Store, token string) http.Handler {
 		return mux
 	}
 	return requireToken(token, mux)
+}
+
+// fromDashboard reports whether an action was sent by our own page. Another
+// site can make a browser send the stored password, but not this header.
+func fromDashboard(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return r.Header.Get("X-SomniWatt-Action") == "1" && (site == "" || site == "same-origin")
 }
 
 func requireToken(token string, next http.Handler) http.Handler {
@@ -88,7 +131,8 @@ func requireToken(token string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bearer, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		ok := isBearer && equal(bearer)
-		if reading := r.Method == http.MethodGet || r.Method == http.MethodHead; reading {
+		if reading := r.Method == http.MethodGet || r.Method == http.MethodHead; reading ||
+			r.URL.Path == "/v1/actions" && fromDashboard(r) {
 			if _, password, isBasic := r.BasicAuth(); isBasic {
 				ok = equal(password)
 			}

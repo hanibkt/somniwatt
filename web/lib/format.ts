@@ -1,6 +1,10 @@
 export const money = (n: number, currency: string) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency }).format(n);
 
+// GPU hours: one decimal below 10, whole numbers above.
+export const hours = (h: number) =>
+  h > 0 && h < 0.05 ? "< 0.1" : h.toLocaleString("en-US", { maximumFractionDigits: h < 10 ? 1 : 0 });
+
 export const power = (w: number) =>
   w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`;
 

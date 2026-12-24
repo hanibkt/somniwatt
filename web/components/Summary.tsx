@@ -3,6 +3,8 @@ import { duration, money, power } from "@/lib/format";
 
 export default function Summary({ overview }: { overview: Overview }) {
   const t = overview.totals;
+  const { carbon, flex } = overview;
+  const typical = flex && flex.hours >= 24 ? flex.typicalW : 0;
   return (
     <section aria-labelledby="summary-h" className="summary">
       <h2 id="summary-h" className="label">
@@ -39,6 +41,25 @@ export default function Summary({ overview }: { overview: Overview }) {
             <small> kWh, last 30 days</small>
           </dd>
         </div>
+        {carbon && (
+          <div>
+            <dt>CO2 of idle energy</dt>
+            <dd>
+              {carbon.idleKg.toLocaleString("en-US", { maximumFractionDigits: carbon.idleKg < 10 ? 2 : 0 })}
+              <small> kg, last 30 days, estimate</small>
+              <small className="source">Source: {carbon.source}</small>
+            </dd>
+          </div>
+        )}
+        {flex && (flex.nowW > 0 || typical > 0) && (
+          <div>
+            <dt>Power that could be cut now</dt>
+            <dd>
+              {power(flex.nowW)}
+              {typical > 0 && <small className="source">{power(typical)} or more in 9 of 10 observed hours</small>}
+            </dd>
+          </div>
+        )}
       </dl>
       <p className="note">Busy, idle, power and cost now count online nodes only.</p>
       <p className="note">
