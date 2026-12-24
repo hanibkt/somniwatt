@@ -18,6 +18,7 @@ import (
 
 	"github.com/hanibkt/somniwatt/internal/api"
 	"github.com/hanibkt/somniwatt/internal/gpu"
+	"github.com/hanibkt/somniwatt/internal/tlscert"
 )
 
 func main() {
@@ -28,6 +29,7 @@ func main() {
 	sim := flag.Bool("sim", false, "simulate GPUs")
 	simNodes := flag.Int("sim-nodes", 3, "simulated nodes")
 	simGPUs := flag.Int("sim-gpus", 4, "simulated GPUs per node")
+	ca := flag.String("ca", "", "trust only this certificate file, for a server with a self-signed one")
 	flag.Parse()
 	if *interval <= 0 || *simNodes < 1 || *simGPUs < 1 {
 		log.Fatal("-interval, -sim-nodes and -sim-gpus must be positive")
@@ -51,6 +53,15 @@ func main() {
 	url := strings.TrimRight(*server, "/") + "/v1/samples"
 	token := os.Getenv("SOMNIWATT_TOKEN")
 	client := &http.Client{Timeout: 10 * time.Second}
+	if *ca != "" {
+		cfg, err := tlscert.Client(*ca)
+		if err != nil {
+			log.Fatal(err)
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.TLSClientConfig = cfg
+		client.Transport = transport
+	}
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
 	log.Printf("somniwatt-agent sending to %s every %s", *server, *interval)

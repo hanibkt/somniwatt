@@ -16,8 +16,13 @@ Usage:
                     [--currency CODE] [--token-file FILE]
       Install server and agent on this machine. Without --currency it is
       guessed from the time zone: GBP, EUR or USD.
-  sudo ./install.sh --agent-only --server URL [--token-file FILE]
-      Install only the agent, sending to a remote server. Without
+  sudo ./install.sh --https [--public-host NAME] [...]
+      Also open the dashboard to the network, encrypted, on port 8443, for
+      machines without a screen. NAME is an extra name or address people use
+      to reach this machine. --local-only goes back to this machine only.
+  sudo ./install.sh --agent-only --server URL [--ca FILE] [--token-file FILE]
+      Install only the agent, sending to a remote server. --ca is a copy of
+      that server's /etc/somniwatt/tls/server.crt (made by --https). Without
       --token-file it asks for the server's token.
   sudo ./install.sh uninstall [--purge]
       Remove services and binaries. --purge also removes data, settings,
@@ -37,6 +42,9 @@ addr=
 server=
 price=
 currency=
+https=
+public_host=
+ca=
 token_file=
 
 while [ $# -gt 0 ]; do
@@ -44,13 +52,17 @@ while [ $# -gt 0 ]; do
 	uninstall) action=uninstall ;;
 	--purge) purge=1 ;;
 	--agent-only) agent_only=1 ;;
-	--addr | --server | --gpu-hourly-price | --currency | --token-file)
+	--https) https=1 ;;
+	--local-only) https=0 ;;
+	--addr | --server | --gpu-hourly-price | --currency | --public-host | --ca | --token-file)
 		[ $# -ge 2 ] || die "$1 needs a value"
 		case $1 in
 		--addr) addr=$2 ;;
 		--server) server=$2 ;;
 		--gpu-hourly-price) price=$2 ;;
 		--currency) currency=$2 ;;
+		--public-host) public_host=$2 ;;
+		--ca) ca=$2 ;;
 		--token-file) token_file=$2 ;;
 		esac
 		shift
@@ -69,9 +81,14 @@ done
 
 [ "$purge" = 0 ] || [ "$action" = uninstall ] || die "--purge only works with uninstall"
 [ -z "$server" ] || [ "$agent_only" = 1 ] || die "--server only works with --agent-only"
-if [ "$agent_only" = 1 ] && [ -n "$addr$price$currency" ]; then
-	die "--addr, --gpu-hourly-price and --currency are server settings"
+if [ "$agent_only" = 1 ] && [ -n "$addr$price$currency$https$public_host" ]; then
+	die "--addr, --gpu-hourly-price, --currency, --https, --local-only and --public-host are server settings"
 fi
+[ -z "$ca" ] || [ "$agent_only" = 1 ] || die "--ca only works with --agent-only"
+[ -z "$ca" ] || [ -r "$ca" ] || die "cannot read $ca"
+case $public_host in
+*[!A-Za-z0-9.:-]*) die "--public-host must be a name or an address" ;;
+esac
 
 [ "$(uname -s)" = Linux ] || die "only Linux is supported"
 [ "$(uname -m)" = x86_64 ] || die "only x86_64 is supported, this is $(uname -m)"
@@ -135,12 +152,28 @@ if [ "$agent_only" = 1 ]; then
 	[ -n "$server" ] || die "--agent-only needs --server URL"
 	case $server in
 	*[!]A-Za-z0-9.:/_[-]*) die "--server has characters that are not allowed" ;;
-	http://* | https://*) ;;
+	https://*) ;;
+	http://*) [ -z "$ca" ] || die "--ca needs an https:// server" ;;
 	*) die "--server must start with http:// or https://" ;;
 	esac
 else
-	[ -n "$addr" ] || addr=$(setting "$ETC/server.env" SOMNIWATT_ADDR)
-	[ -n "$addr" ] || addr=127.0.0.1:8090
+	# Without a flag, keep what is installed. Changing the mode resets the address.
+	had_https=0
+	[ -z "$(setting "$ETC/server.env" SOMNIWATT_TLS_CERT)" ] || had_https=1
+	[ -n "$https" ] || https=$had_https
+	[ -z "$public_host" ] || [ "$https" = 1 ] || die "--public-host only works with --https"
+	[ -n "$addr" ] || [ "$https" != "$had_https" ] || addr=$(setting "$ETC/server.env" SOMNIWATT_ADDR)
+	if [ "$https" = 1 ]; then
+		[ -n "$addr" ] || addr=0.0.0.0:8443
+		scheme=https
+		tls_cert=$ETC/tls/server.crt
+		tls_key=$ETC/tls/server.key
+	else
+		[ -n "$addr" ] || addr=127.0.0.1:8090
+		scheme=http
+		tls_cert=
+		tls_key=
+	fi
 	[ -n "$price" ] || price=$(setting "$ETC/server.env" SOMNIWATT_GPU_HOURLY_PRICE)
 	[ -n "$price" ] || price=2.5
 	[ -n "$currency" ] || currency=$(setting "$ETC/server.env" SOMNIWATT_CURRENCY)
@@ -164,7 +197,7 @@ else
 	case $host in
 	'' | 0.0.0.0 | '[::]') host=127.0.0.1 ;;
 	esac
-	server=http://$host:$port
+	server=$scheme://$host:$port
 fi
 
 # Token: a given file wins, then the installed one. Otherwise the server
@@ -209,7 +242,21 @@ install -d -m 755 "$BIN" "$ETC"
 chown root:root "$ETC/token.env"
 chmod 600 "$ETC/token.env"
 
-printf 'SOMNIWATT_SERVER=%s\n' "$server" >"$ETC/agent.env"
+if [ "$agent_only" = 1 ]; then
+	agent_ca=
+	if [ -n "$ca" ]; then
+		install -m 644 "$ca" "$ETC/agent-ca.crt"
+		agent_ca=$ETC/agent-ca.crt
+	elif [ "$server" = "$(setting "$ETC/agent.env" SOMNIWATT_SERVER)" ]; then
+		agent_ca=$(setting "$ETC/agent.env" SOMNIWATT_CA)
+	fi
+else
+	agent_ca=$tls_cert
+fi
+cat >"$ETC/agent.env" <<SETTINGS
+SOMNIWATT_SERVER=$server
+SOMNIWATT_CA=$agent_ca
+SETTINGS
 
 if [ "$agent_only" = 1 ]; then
 	# A machine that had the full install keeps its data.
@@ -228,9 +275,20 @@ SOMNIWATT_ADDR=$addr
 SOMNIWATT_GPU_HOURLY_PRICE=$price
 SOMNIWATT_CURRENCY=$currency
 SOMNIWATT_IDLE_AFTER=$idle
+SOMNIWATT_TLS_CERT=$tls_cert
+SOMNIWATT_TLS_KEY=$tls_key
 SETTINGS
 
 	install -m 755 "$src/somniwatt-server" "$BIN/somniwatt-server"
+	fingerprint=
+	if [ "$https" = 1 ]; then
+		install -d -m 755 "$ETC/tls"
+		if [ ! -f "$tls_cert" ] || [ ! -f "$tls_key" ] || [ -n "$public_host" ]; then
+			fingerprint=$("$BIN/somniwatt-server" -make-cert "$ETC/tls" -cert-host "$public_host")
+		fi
+		chown "root:$USER_NAME" "$tls_key"
+		chmod 640 "$tls_key"
+	fi
 	cat >"$UNITS/somniwatt-server.service" <<UNIT
 [Unit]
 Description=SomniWatt server
@@ -242,7 +300,7 @@ User=$USER_NAME
 Group=$USER_NAME
 EnvironmentFile=$ETC/token.env
 EnvironmentFile=$ETC/server.env
-ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-price \${SOMNIWATT_GPU_HOURLY_PRICE} -currency \${SOMNIWATT_CURRENCY}
+ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-price \${SOMNIWATT_GPU_HOURLY_PRICE} -currency \${SOMNIWATT_CURRENCY} -tls-cert \${SOMNIWATT_TLS_CERT} -tls-key \${SOMNIWATT_TLS_KEY}
 WorkingDirectory=$DATA
 Restart=on-failure
 RestartSec=5
@@ -291,7 +349,7 @@ SupplementaryGroups=video
 EnvironmentFile=$ETC/token.env
 EnvironmentFile=$ETC/agent.env
 ExecStartPre=-+/usr/bin/nvidia-smi -L
-ExecStart=$BIN/somniwatt-agent -server \${SOMNIWATT_SERVER}
+ExecStart=$BIN/somniwatt-agent -server \${SOMNIWATT_SERVER} -ca \${SOMNIWATT_CA}
 Restart=always
 RestartSec=10
 
@@ -339,7 +397,24 @@ if [ "$agent_only" = 1 ]; then
 	echo "Agent installed, sending to $server."
 	echo "Check that it is accepted: sudo journalctl -u somniwatt-agent"
 else
-	echo "SomniWatt installed. Dashboard: $server"
+	if [ "$https" = 1 ]; then
+		reach=${public_host:-$(hostname -I 2>/dev/null | cut -d' ' -f1)}
+		[ -n "$reach" ] || reach=$(uname -n)
+		case $reach in *:*) reach="[$reach]" ;; esac
+		echo "SomniWatt installed. From another computer: https://$reach:$port"
+		echo "Port $port must be open in the firewall, to your network only."
+		echo "The browser warns once, because the certificate was made on this machine."
+		if [ -n "$fingerprint" ]; then
+			echo "A new certificate was made; compare its SHA-256 in the browser:"
+			echo "  $fingerprint"
+			echo "Agents on other machines need a copy of it: $tls_cert"
+		fi
+	else
+		echo "SomniWatt installed. Dashboard on this machine: $server"
+		echo "No screen here? On your own computer run:"
+		echo "  ssh -N -L 8090:$host:$port ${SUDO_USER:-USER}@$(uname -n)"
+		echo "then open http://127.0.0.1:8090. Or install again with --https."
+	fi
 	[ "$new_token" = 0 ] || echo "A new access token was generated."
 	echo "Estimates use $price $currency per GPU hour. Set yours: --gpu-hourly-price, --currency."
 	echo "Read the token: sudo cat $ETC/token.env"

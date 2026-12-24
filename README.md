@@ -47,24 +47,39 @@ Without `--currency` the installer guesses GBP, EUR or USD from the time zone (U
 Amounts are never converted: give the price in that currency.
 Running the installer again upgrades in place and keeps settings and token.
 
-### Reaching the server from another machine
+### Machines without a screen
 
-The server listens on localhost only and has no TLS. Do not expose it as it
-is. Use an SSH tunnel, then open `http://127.0.0.1:8090` on your own computer:
+By default the server listens on localhost only. Two ways to open the dashboard
+from your own computer:
+
+**SSH**, nothing to change on the server. Keep this running, then open
+`http://127.0.0.1:8090`:
 
 ```sh
-ssh -L 8090:127.0.0.1:8090 user@gpu-server
+ssh -N -L 8090:127.0.0.1:8090 user@gpu-server
 ```
 
-Or put a TLS proxy in front of it.
+**HTTPS**, for a team:
+
+```sh
+sudo ./install.sh --https
+```
+
+The dashboard is then at `https://SERVER:8443`. Open that port to your own
+network only, not to the internet. The certificate is made on the machine, so
+the browser warns once; compare the fingerprint the installer prints. If people
+reach the server by a name or address it does not know itself (a DNS name, a
+cloud public IP), add `--public-host NAME`. `--local-only` goes back to localhost.
+
+To use your own certificate, put a TLS proxy in front of the localhost server.
 
 ### More GPU machines
 
-On each one, unpack the tarball and install only the agent, pointing at the
-server through your TLS proxy (or through a tunnel that stays open):
+Install the server with `--https` and copy `/etc/somniwatt/tls/server.crt` from it
+to each GPU machine. There, unpack the tarball and install only the agent:
 
 ```sh
-sudo ./install.sh --agent-only --server https://somniwatt.example.com
+sudo ./install.sh --agent-only --server https://SERVER:8443 --ca server.crt
 ```
 
 It asks for the server's token; `--token-file FILE` reads it from a file.
@@ -136,6 +151,7 @@ Agent flags:
 - `-server` (default `http://127.0.0.1:8090`)
 - `-interval` (default `5s`)
 - `-node` (default: the hostname)
+- `-ca`: trust only this certificate file
 - `-sim`, `-sim-nodes` (default 3), `-sim-gpus` (default 4)
 
 Server flags:
@@ -145,6 +161,10 @@ Server flags:
 - `-idle-after` (default `10m`)
 - `-gpu-hourly-price` (default `2.5`, only an example)
 - `-currency` (default `USD`): 3-letter code of that price
+- `-tls-cert`, `-tls-key`: serve HTTPS
+- `-make-cert FOLDER`, `-cert-host NAME`: write a self-signed certificate and exit
+
+Without a token the server refuses to listen beyond localhost.
 
 An installed server reads its settings from `/etc/somniwatt/server.env`; the
 agent reads `/etc/somniwatt/agent.env`. After editing, run
@@ -158,7 +178,7 @@ it as an HTTP Basic password, with any user name.
 
 - 0.1 changes nothing. It only shows advice.
 - Data is kept for 30 days.
-- No TLS, and the server listens on localhost only by default.
+- The server listens on localhost only unless you ask for HTTPS.
 - Not included: user accounts, billing, ML forecasting, DCGM, and Kubernetes
   integration.
 - The token is a simple shared secret, not full user login.

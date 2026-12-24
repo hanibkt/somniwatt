@@ -30,9 +30,11 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - run: sh -n packaging/install.sh && shellcheck packaging/install.sh
+      - run: sh -n packaging/install.sh && shellcheck packaging/*.sh
       - run: make test
       - run: make package
+      - name: install test
+        run: cd bin/somniwatt-*/ && ../../packaging/test-install.sh
       - uses: actions/upload-artifact@v7
         with:
           name: somniwatt-linux-amd64

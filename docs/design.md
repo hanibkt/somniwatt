@@ -101,3 +101,6 @@ Node-hosted dashboard.
 - **Currency:** one per server (`-currency`, ISO 4217). The installer guesses GBP, EUR or USD
   from the time zone. Nothing is converted; the price is given in that currency. The database
   stores hours, not money, so changing price or currency restates the whole history.
+- **Remote access:** localhost only by default, reached through an SSH tunnel. `install.sh --https`
+  listens on port 8443 with a self-signed certificate; agents pin a copy of it (`-ca`). The server
+  refuses to listen beyond localhost without a token.
