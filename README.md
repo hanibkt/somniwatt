@@ -17,31 +17,93 @@ and energy idle GPUs waste, and what you could do about it.
 | Part | What it is | Folder |
 |---|---|---|
 | Agent `somniwatt-agent` | Reads GPU metrics with NVML, or a simulator | `cmd/somniwatt-agent`, `internal/gpu` |
-| Server `somniwatt-server` | Keeps recent history in memory and gives advice | `cmd/somniwatt-server`, `internal/server`, `internal/advisor` |
+| Server `somniwatt-server` | Stores history, serves the dashboard and report, gives advice | `cmd/somniwatt-server`, `internal/server`, `internal/advisor` |
 | Shared types | The data format both sides use | `internal/api` |
-| Dashboard | One web page (Next.js and TypeScript) | `web/` |
+| Dashboard | One web page (Next.js static export), built into the server | `web/`, `internal/webui` |
+
+## Install on Linux
+
+Needs Linux x86_64 with systemd, and the NVIDIA driver where the agent runs.
+No Docker, Node or Go.
+
+The repository is private, so downloading needs access to it. Get
+`somniwatt-VERSION-linux-amd64.tar.gz` from a release or from the `release`
+workflow run on GitHub, copy it to the machine, then:
+
+```sh
+tar -xzf somniwatt-*.tar.gz && cd somniwatt-*/ && sudo ./install.sh
+```
+
+This installs the server and the agent as systemd services, keeps data in
+`/var/lib/somniwatt` and generates a token. Read it with:
+
+```sh
+sudo cat /etc/somniwatt/token.env
+```
+
+Open `http://127.0.0.1:8090` and sign in with any user name and the token as
+password. Set your own GPU price with `sudo ./install.sh --gpu-hourly-usd 3.1`.
+Running the installer again upgrades in place and keeps settings and token.
+
+### Reaching the server from another machine
+
+The server listens on localhost only and has no TLS. Do not expose it as it
+is. Use an SSH tunnel, then open `http://127.0.0.1:8090` on your own computer:
+
+```sh
+ssh -L 8090:127.0.0.1:8090 user@gpu-server
+```
+
+Or put a TLS proxy in front of it.
+
+### More GPU machines
+
+On each one, unpack the tarball and install only the agent, pointing at the
+server through your TLS proxy (or through a tunnel that stays open):
+
+```sh
+sudo ./install.sh --agent-only --server https://somniwatt.example.com
+```
+
+It asks for the server's token; `--token-file FILE` reads it from a file.
+
+### Report
+
+Use "Download report" on the dashboard, or on the server machine (curl asks
+for the token):
+
+```sh
+curl -f -u somniwatt -o report.html 'http://127.0.0.1:8090/v1/report?days=14'
+```
+
+It is one printable HTML file covering up to 30 days.
+
+### Uninstall
+
+`sudo ./install.sh uninstall` removes the services and binaries and keeps data,
+settings and token. Add `--purge` to delete those too.
 
 ## Demo with simulated GPUs
 
-You do not need an NVIDIA GPU for the demo. Open three terminals in the
-repository root:
+You do not need an NVIDIA GPU for the demo. You need Go and Node. Open three
+terminals in the repository root:
 
-1. Server: `go run ./cmd/somniwatt-server -idle-after 30s`
-2. Agent: `go run ./cmd/somniwatt-agent -sim`
-3. Dashboard: `cd web && npm install && npm run dev`
+1. Server: `make demo-server`
+2. Agent: `make demo-agent`
+3. Dashboard: `cd web && npm ci && npm run dev`
 
 Then open the dashboard address that the dev server prints. You should see
 live nodes, a history chart, and a list of advice.
 
-## Run on a Linux NVIDIA machine
+## Build
 
-- The real GPU reader needs Linux and cgo (`CGO_ENABLED=1`). It uses NVML,
-  so the NVIDIA driver must be installed.
-- Other builds get a stub. The simulator works everywhere.
-- Start the server, then the agent without `-sim`:
-  `go run ./cmd/somniwatt-agent -server http://127.0.0.1:8090`
-- Start the dashboard as above. If the server runs on another machine, set
-  `SOMNIWATT_API_URL` for the dashboard.
+- `make test` runs the Go checks.
+- `make build` puts the server, with the dashboard inside, and the agent in
+  `bin/`.
+- `make package` makes the linux/amd64 tarball. It needs linux/amd64, or a
+  cross compiler given as `CC`.
+- The real GPU reader needs Linux and cgo. Other builds get a stub; the
+  simulator works everywhere.
 
 ## How the advice works
 
@@ -59,8 +121,9 @@ live nodes, a history chart, and a list of advice.
 ## Money and energy
 
 - Idle cost per hour = number of idle GPUs x price per GPU hour.
-- Wasted money and idle energy add up only over what the server has seen since
-  it started, up to 24 hours. The dashboard says so.
+- Wasted money and idle energy cover what the server observed in the last
+  30 days. They survive a restart; time when the server or a node was offline
+  never counts.
 - All prices and savings are estimates. Money is saved only if the idle machine
   is really released or switched off.
 
@@ -76,21 +139,24 @@ Agent flags:
 Server flags:
 
 - `-addr` (default `127.0.0.1:8090`)
+- `-db` (default `somniwatt.db`)
 - `-idle-after` (default `10m`)
 - `-gpu-hourly-usd` (default `2.5`)
 
-Environment variables:
+An installed server reads its settings from `/etc/somniwatt/server.env`; the
+agent reads `/etc/somniwatt/agent.env`. After editing, run
+`sudo systemctl restart somniwatt-server somniwatt-agent`.
 
-- `SOMNIWATT_TOKEN`: if set on the server, the agent and the API calls need
-  `Authorization: Bearer <token>`. The dashboard uses it on its server side,
-  so the token never reaches the browser.
-- `SOMNIWATT_API_URL` (dashboard, default `http://127.0.0.1:8090`)
+`SOMNIWATT_TOKEN`: if set on the server, the agent must send it as
+`Authorization: Bearer <token>`. The dashboard and the GET routes also accept
+it as an HTTP Basic password, with any user name.
 
 ## Limits
 
 - 0.1 changes nothing. It only shows advice.
-- History is kept in memory for at most 24 hours. A server restart clears it.
-- Not included: user accounts, billing, a database, ML forecasting, DCGM,
-  and Kubernetes integration.
+- Data is kept for 30 days.
+- No TLS, and the server listens on localhost only by default.
+- Not included: user accounts, billing, ML forecasting, DCGM, and Kubernetes
+  integration.
 - The token is a simple shared secret, not full user login.
 - All money and energy numbers are estimates.

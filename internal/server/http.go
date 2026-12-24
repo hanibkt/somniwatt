@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hanibkt/somniwatt/internal/api"
+	"github.com/hanibkt/somniwatt/internal/webui"
 )
 
 const (
@@ -20,7 +23,8 @@ const (
 	maxName      = 253
 )
 
-// Handler serves the API. A non-empty token is required on every route.
+// Handler serves the API and the dashboard. With a non-empty token, reading
+// needs it as a Basic password or Bearer token, and writing as a Bearer token.
 func Handler(s *Store, token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/samples", func(w http.ResponseWriter, r *http.Request) {
@@ -35,43 +39,79 @@ func Handler(s *Store, token string) http.Handler {
 			return
 		}
 		if err := s.Add(report); err != nil {
-			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			log.Printf("sample not stored: %v", err)
+			msg := "cannot store the sample"
+			if errors.Is(err, errTooManyNodes) {
+				msg = err.Error()
+			}
+			http.Error(w, msg, http.StatusServiceUnavailable)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/overview", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, s.Overview())
+		o, err := s.Overview()
+		reply(w, o, err)
 	})
 	mux.HandleFunc("GET /v1/history", func(w http.ResponseWriter, r *http.Request) {
 		minutes := 60
 		if q := r.URL.Query().Get("minutes"); q != "" {
 			m, err := strconv.Atoi(q)
-			if err != nil || m < 1 || m > int(retention/time.Minute) {
-				http.Error(w, "minutes must be between 1 and 1440", http.StatusBadRequest)
+			if err != nil || m < 1 || m > int(dataRetention/time.Minute) {
+				http.Error(w, "minutes must be between 1 and 43200", http.StatusBadRequest)
 				return
 			}
 			minutes = m
 		}
-		writeJSON(w, s.History(time.Duration(minutes)*time.Minute))
+		h, err := s.History(time.Duration(minutes) * time.Minute)
+		reply(w, h, err)
 	})
 	mux.HandleFunc("GET /v1/recommendations", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, s.Recommendations())
 	})
+	mux.HandleFunc("GET /v1/report", s.serveReport)
+	mux.Handle("GET /", webui.Handler())
 
 	if token == "" {
 		return mux
 	}
+	return requireToken(token, mux)
+}
+
+func requireToken(token string, next http.Handler) http.Handler {
 	// Hashing first gives equal lengths, so the comparison time says nothing.
-	want := sha256.Sum256([]byte("Bearer " + token))
+	want := sha256.Sum256([]byte(token))
+	equal := func(got string) bool {
+		sum := sha256.Sum256([]byte(got))
+		return subtle.ConstantTimeCompare(sum[:], want[:]) == 1
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := sha256.Sum256([]byte(r.Header.Get("Authorization")))
-		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		bearer, isBearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		ok := isBearer && equal(bearer)
+		if reading := r.Method == http.MethodGet || r.Method == http.MethodHead; reading {
+			if _, password, isBasic := r.BasicAuth(); isBasic {
+				ok = equal(password)
+			}
+			if !ok {
+				w.Header().Set("WWW-Authenticate", `Basic realm="SomniWatt", charset="UTF-8"`)
+			}
+		}
+		if !ok {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		next.ServeHTTP(w, r)
 	})
+}
+
+// reply answers with v, or logs err and answers 500.
+func reply(w http.ResponseWriter, v any, err error) {
+	if err != nil {
+		log.Printf("database: %v", err)
+		http.Error(w, "database error", http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, v)
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

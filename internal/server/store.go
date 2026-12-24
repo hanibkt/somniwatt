@@ -1,7 +1,9 @@
-// Package server keeps recent samples in memory and serves the HTTP API.
+// Package server keeps the fleet now in memory and its history in SQLite, and
+// serves the HTTP API.
 package server
 
 import (
+	"database/sql"
 	"errors"
 	"slices"
 	"strconv"
@@ -15,7 +17,7 @@ import (
 
 const (
 	offlineAfter = 30 * time.Second
-	retention    = 24 * time.Hour
+	forgetAfter  = 24 * time.Hour   // a silent node leaves the list
 	pointStep    = 10 * time.Second // at most one history point per step
 	maxNodes     = 1000
 )
@@ -39,34 +41,41 @@ type nodeState struct {
 	recent []utilSample // the last advisor.RiseWindow
 }
 
-// waste is what idle GPUs cost during one minute.
-type waste struct {
-	minute   time.Time
-	usd, kwh float64
-}
-
-// Store is the server's memory. It is safe for concurrent use.
+// Store is the server's memory and database. It is safe for concurrent use.
 type Store struct {
 	mu        sync.Mutex
+	db        *sql.DB
 	now       func() time.Time
-	start     time.Time
 	idleAfter time.Duration
 	hourlyUSD float64
 	nodes     map[string]*nodeState
-	points    []api.Point
-	wasted    []waste
+	covered   time.Time // end of the last time counted as observed
+	pruned    time.Time
 }
 
-// NewStore makes an empty store. now is the clock; agent clocks are not trusted.
-func NewStore(idleAfter time.Duration, hourlyUSD float64, now func() time.Time) *Store {
-	return &Store{
+// Open opens or creates the database at path. now is the clock; agent clocks
+// are not trusted.
+func Open(path string, idleAfter time.Duration, hourlyUSD float64, now func() time.Time) (*Store, error) {
+	db, err := openDB(path)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{
+		db:        db,
 		now:       now,
-		start:     now(),
 		idleAfter: idleAfter,
 		hourlyUSD: hourlyUSD,
 		nodes:     map[string]*nodeState{},
 	}
+	if err := s.pruneDB(now()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
 
 func key(g api.GPU) string {
 	if g.UUID != "" {
@@ -81,6 +90,9 @@ func (s *Store) Add(r api.Report) error {
 	defer s.mu.Unlock()
 	now := s.now()
 	s.prune(now)
+	if err := s.pruneDB(now); err != nil {
+		return err
+	}
 
 	n := s.nodes[r.Node]
 	if n == nil {
@@ -95,8 +107,17 @@ func (s *Store) Add(r api.Report) error {
 	gap := now.Sub(n.seen)
 	observed := !n.seen.IsZero() && gap <= offlineAfter
 	before := map[string]time.Time{}
+	var usage []gpuUsage
+	fleetSeconds := 0.0
 	if observed {
-		s.accumulate(n, now, gap)
+		usage = s.usage(n, gap)
+		// Nodes report in parallel: time already covered is not counted twice.
+		from := n.seen
+		if s.covered.After(from) {
+			from = s.covered
+		}
+		fleetSeconds = max(0, now.Sub(from).Seconds())
+		s.covered = now
 		for _, g := range n.gpus {
 			before[key(g.GPU)] = g.belowSince
 		}
@@ -120,6 +141,10 @@ func (s *Store) Add(r api.Report) error {
 	if !observed {
 		n.recent = nil
 	}
+	// Samples closer than a second replace each other, which bounds the slice.
+	if l := len(n.recent); l > 1 && now.Sub(n.recent[l-2].at) < time.Second {
+		n.recent = n.recent[:l-1]
+	}
 	n.recent = append(n.recent, utilSample{now, sum, len(gpus)})
 	old := 0
 	for now.Sub(n.recent[old].at) > advisor.RiseWindow {
@@ -127,49 +152,36 @@ func (s *Store) Add(r api.Report) error {
 	}
 	n.recent = n.recent[old:]
 
-	s.addPoint(now)
-	return nil
+	return s.save(now, r.Node, usage, fleetSeconds, s.point(now))
 }
 
-// accumulate adds the cost of the GPUs that were idle at the node's last sample.
-func (s *Store) accumulate(n *nodeState, now time.Time, gap time.Duration) {
-	var usd, kwh float64
-	for _, g := range n.gpus {
+// usage is what each GPU of a node did since its last sample, taking the values
+// of that sample. Idle time counts only for GPUs that were idle by then.
+func (s *Store) usage(n *nodeState, gap time.Duration) []gpuUsage {
+	out := make([]gpuUsage, len(n.gpus))
+	for i, g := range n.gpus {
+		u := gpuUsage{gpu: key(g.GPU), index: g.Index, name: g.Name,
+			seconds: gap.Seconds(), utilS: g.UtilPct * gap.Seconds()}
 		if advisor.State(g.UtilPct, g.belowSince, n.seen, s.idleAfter) == api.StateIdle {
-			usd += gap.Hours() * s.hourlyUSD
-			kwh += gap.Hours() * g.PowerW / 1000
+			u.idleS = gap.Seconds()
+			u.idleKWh = gap.Hours() * g.PowerW / 1000
 		}
+		out[i] = u
 	}
-	minute := now.Truncate(time.Minute)
-	if last := len(s.wasted) - 1; last >= 0 && s.wasted[last].minute.Equal(minute) {
-		s.wasted[last].usd += usd
-		s.wasted[last].kwh += kwh
-		return
-	}
-	s.wasted = append(s.wasted, waste{minute, usd, kwh})
+	return out
 }
 
-// prune drops everything older than the retention time.
+// prune forgets nodes that have been silent for long.
 func (s *Store) prune(now time.Time) {
-	limit := now.Add(-retention)
-	i := 0
-	for i < len(s.points) && s.points[i].Time.Before(limit) {
-		i++
-	}
-	s.points = s.points[i:]
-	i = 0
-	for i < len(s.wasted) && s.wasted[i].minute.Before(limit) {
-		i++
-	}
-	s.wasted = s.wasted[i:]
 	for name, n := range s.nodes {
-		if n.seen.Before(limit) {
+		if now.Sub(n.seen) > forgetAfter {
 			delete(s.nodes, name)
 		}
 	}
 }
 
-func (s *Store) addPoint(now time.Time) {
+// point is the fleet now.
+func (s *Store) point(now time.Time) api.Point {
 	p := api.Point{Time: now.UTC()}
 	util, count := 0.0, 0
 	for _, n := range s.nodes {
@@ -188,12 +200,7 @@ func (s *Store) addPoint(now time.Time) {
 	if count > 0 {
 		p.AvgUtilPct = util / float64(count)
 	}
-	last := len(s.points) - 1
-	if last >= 0 && s.points[last].Time.Truncate(pointStep).Equal(p.Time.Truncate(pointStep)) {
-		s.points[last] = p
-		return
-	}
-	s.points = append(s.points, p)
+	return p
 }
 
 // snapshot lists all nodes, sorted by name. The caller holds the lock.
@@ -227,7 +234,7 @@ func (s *Store) snapshot(now time.Time) []api.Node {
 }
 
 // Overview is the fleet now.
-func (s *Store) Overview() api.Overview {
+func (s *Store) Overview() (api.Overview, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
@@ -250,26 +257,12 @@ func (s *Store) Overview() api.Overview {
 		}
 	}
 	t.IdleCostPerHourUSD = float64(t.Idle) * s.hourlyUSD
-	for _, w := range s.wasted {
-		t.WastedUSD += w.usd
-		t.IdleKWh += w.kwh
-	}
-	t.ObservedSec = int64(min(now.Sub(s.start), retention).Seconds())
-	return o
-}
-
-// History returns the points of the last d, oldest first.
-func (s *Store) History(d time.Duration) api.History {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.now()
-	s.prune(now)
-
-	i := 0
-	for i < len(s.points) && s.points[i].Time.Before(now.Add(-d)) {
-		i++
-	}
-	return api.History{Points: append([]api.Point{}, s.points[i:]...)}
+	var observed, idle float64
+	err := s.db.QueryRow(`SELECT total(observed_s), total(idle_s), total(idle_kwh) FROM fleet WHERE hour >= ?`,
+		oldestHour(now)).Scan(&observed, &idle, &t.IdleKWh)
+	t.WastedUSD = idle / 3600 * s.hourlyUSD
+	t.ObservedSec = int64(observed)
+	return o, err
 }
 
 // Recommendations applies the advisor to the fleet now.

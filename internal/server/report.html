@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SomniWatt report, {{.Days}} days</title>
+<style>
+body { margin: 2rem auto; max-width: 52rem; padding: 0 1rem; font: 14px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #1d1d1f; background: #fff; }
+h1 { font-size: 1.6rem; margin: 0; }
+h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
+p.sub { color: #555; margin: .25rem 0 0; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { border-bottom: 1px solid #ccc; padding: .3rem .4rem; text-align: right; vertical-align: top; }
+th:first-child, td:first-child { text-align: left; overflow-wrap: anywhere; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+h2 { break-after: avoid; }
+@media print { body { margin: 0; max-width: none; font-size: 11px; } @page { margin: 15mm; } }
+</style>
+</head>
+<body>
+<h1>SomniWatt GPU idle report</h1>
+<p class="sub">{{.From}} to {{.To}} ({{.Days}} days requested)</p>
+
+<h2>Summary</h2>
+<table>
+<tbody>
+<tr><td>Period covered</td><td>{{.PeriodHours}} hours</td></tr>
+<tr><td>Actually observed</td><td>{{.ObservedHours}} hours ({{.ObservedShare}} % of the period)</td></tr>
+<tr><td>Nodes</td><td>{{.NodeCount}}</td></tr>
+<tr><td>GPUs</td><td>{{.Total.GPUs}}</td></tr>
+<tr><td>Average GPU utilisation</td><td>{{.Total.AvgUtil}} %</td></tr>
+<tr><td>Idle GPU hours</td><td>{{.Total.IdleHours}} of {{.Total.ObservedHours}} observed GPU hours ({{.Total.IdleShare}} %)</td></tr>
+<tr><td>Idle cost (estimate)</td><td>{{.Total.IdleCost}} USD</td></tr>
+<tr><td>Energy drawn while idle (estimate)</td><td>{{.Total.IdleKWh}} kWh</td></tr>
+<tr><td>Price per GPU hour used</td><td>{{.Price}} USD</td></tr>
+</tbody>
+</table>
+{{if .GPUs}}
+<h2>Per node</h2>
+<table>
+<thead><tr><th>Node</th><th>GPUs</th><th>Observed GPU hours</th><th>Avg. utilisation</th><th>Idle GPU hours</th><th>Idle cost, USD (est.)</th><th>Idle energy, kWh (est.)</th></tr></thead>
+<tbody>
+{{range .Nodes}}<tr><td>{{.Node}}</td><td>{{.GPUs}}</td><td>{{.ObservedHours}}</td><td>{{.AvgUtil}} %</td><td>{{.IdleHours}}</td><td>{{.IdleCost}}</td><td>{{.IdleKWh}}</td></tr>
+{{end}}</tbody>
+</table>
+
+<h2>Per GPU</h2>
+<table>
+<thead><tr><th>Node</th><th>GPU</th><th>Model</th><th>Observed hours</th><th>Avg. utilisation</th><th>Idle hours</th><th>Idle cost, USD (est.)</th><th>Idle energy, kWh (est.)</th></tr></thead>
+<tbody>
+{{range .GPUs}}<tr><td>{{.Node}}</td><td>{{.Index}}</td><td>{{.Model}}</td><td>{{.ObservedHours}}</td><td>{{.AvgUtil}} %</td><td>{{.IdleHours}}</td><td>{{.IdleCost}}</td><td>{{.IdleKWh}}</td></tr>
+{{end}}</tbody>
+</table>
+{{else}}
+<p>No GPU was observed in this period.</p>
+{{end}}
+<h2>Method</h2>
+<ul>
+<li>An agent on each node reads every GPU at a fixed interval. SomniWatt only observes; it changes nothing on any machine.</li>
+<li>A GPU counts as idle once its utilisation has stayed below 5 % for {{.IdleAfter}}. The time before that is not counted as idle.</li>
+<li>Each reading stands for the time until the next one. Gaps of more than 30 seconds (server or node offline, or a restart) are never counted.</li>
+<li>Idle cost is idle GPU hours multiplied by the price above. Idle energy is the power the GPU reported while idle, over that time.</li>
+</ul>
+
+<h2>Limits</h2>
+<ul>
+<li>Costs and energy are estimates. The price is a setting, not taken from an invoice.</li>
+<li>Idle cost is not a saving. Money is saved only if the machine is actually released or switched off.</li>
+<li>Energy covers the GPUs only, not the rest of the server or cooling.</li>
+<li>Utilisation is what the NVIDIA driver reports: the share of time the GPU was running work, not how well it was used.</li>
+<li>Results say nothing about time that was not observed. Data older than 30 days is deleted, and totals are kept by the hour.</li>
+</ul>
+</body>
+</html>

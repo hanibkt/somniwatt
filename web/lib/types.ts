@@ -61,7 +61,7 @@ export interface Recommendation {
   estSavingW: number;
 }
 
-// What /api/dashboard returns. Go encodes empty slices as null, hence the nulls.
+// The three /v1 answers the page shows. Go encodes empty slices as null, hence the nulls.
 export interface Dashboard {
   overview: Overview;
   history: { points: Point[] | null };

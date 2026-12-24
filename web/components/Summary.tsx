@@ -10,8 +10,7 @@ export default function Summary({ overview }: { overview: Overview }) {
       </h2>
       <p className="big">{usd(t.wastedUSD)}</p>
       <p className="note">
-        Since the server started, {duration(t.observedSec)} observed (at most 24 h). At{" "}
-        {usd(overview.gpuHourlyUSD)} per GPU hour. It is saved only if the idle machine is released or
+        {duration(t.observedSec)} observed in the last 30 days. At {usd(overview.gpuHourlyUSD)} per GPU hour. It is saved only if the idle machine is released or
         switched off.
       </p>
 
@@ -37,11 +36,17 @@ export default function Summary({ overview }: { overview: Overview }) {
           <dt>Idle energy</dt>
           <dd>
             {t.idleKWh.toFixed(2)}
-            <small> kWh since start</small>
+            <small> kWh, last 30 days</small>
           </dd>
         </div>
       </dl>
-      <p className="note">Totals count online nodes only.</p>
+      <p className="note">Busy, idle, power and cost now count online nodes only.</p>
+      <p className="note">
+        <a href="/v1/report?days=14" download>
+          Download report
+        </a>{" "}
+        (last 14 days)
+      </p>
     </section>
   );
 }

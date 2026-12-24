@@ -13,15 +13,15 @@ const REFRESH_MS = 5000;
 const ERRORS: Record<DashboardError, { title: string; help: string }> = {
   unreachable: {
     title: "Server unreachable",
-    help: "Check that somniwatt-server is running and that SOMNIWATT_API_URL points to it.",
+    help: "Check that somniwatt-server is running.",
   },
   unauthorized: {
-    title: "Server refused the token",
-    help: "SOMNIWATT_TOKEN of the dashboard must match the one of the server.",
+    title: "Sign-in required",
+    help: "Reload the page and enter the server token as the password. Any user name works.",
   },
   bad_response: {
     title: "Unexpected answer from the server",
-    help: "Check that the server and the dashboard are both version 0.1.",
+    help: "Check the somniwatt-server log, then reload the page.",
   },
 };
 
@@ -34,24 +34,30 @@ export default function Dashboard() {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
 
+    async function get<T>(path: string): Promise<T> {
+      const res = await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw res.status === 401 ? "unauthorized" : "bad_response";
+      return res.json().catch(() => {
+        throw "bad_response";
+      });
+    }
+
     // The next request is scheduled after the previous one ends, so they never pile up.
     async function load() {
       try {
-        const res = await fetch("/api/dashboard", {
-          cache: "no-store",
-          signal: AbortSignal.timeout(8000),
-        });
-        const body = await res.json();
+        const [overview, history, recommendations] = await Promise.all([
+          get<Data["overview"]>("/v1/overview"),
+          get<Data["history"]>("/v1/history?minutes=60"),
+          get<Data["recommendations"]>("/v1/recommendations"),
+        ]);
+        if (!overview?.totals) throw "bad_response";
         if (stopped) return;
-        if (res.ok) {
-          setData(body as Data);
-          setReceivedAt(Date.now());
-          setError(null);
-        } else {
-          setError((body.error as DashboardError) in ERRORS ? body.error : "bad_response");
-        }
-      } catch {
-        if (!stopped) setError("unreachable");
+        setData({ overview, history, recommendations });
+        setReceivedAt(Date.now());
+        setError(null);
+      } catch (e) {
+        // Anything that is not one of our codes is a network failure or a timeout.
+        if (!stopped) setError(typeof e === "string" ? (e as DashboardError) : "unreachable");
       }
       if (!stopped) timer = setTimeout(load, REFRESH_MS);
     }

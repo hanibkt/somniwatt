@@ -75,3 +75,26 @@ reasons; clear loading, empty and "server unreachable" states.
 ## Done when
 `go test ./...` and `go vet ./...` pass; `npm run build` passes in `web/`; with server,
 simulated agent and dashboard running, the page shows live nodes, a chart and advice.
+
+## Added to 0.1: what a 14-day audit needs
+Replaces the lines above about in-memory history, "since it started (at most 24 h)" and the
+Node-hosted dashboard.
+
+- **No Docker.** One static server binary that also serves the dashboard, plus the agent binary.
+  A client needs neither Node nor Go nor Docker.
+- **Database:** SQLite through `modernc.org/sqlite` (pure Go). Flag `-db` (default
+  `somniwatt.db`). Data kept 30 days; history and the money/energy totals survive a restart.
+  Totals cover what was observed in those 30 days; gaps (server or node offline) never count.
+- **Report:** `GET /v1/report?days=14` (1 to 30) returns a self-contained, printable HTML file
+  (`Content-Disposition: attachment`): period covered and share of it actually observed, GPU
+  and node counts, average utilisation, idle GPU hours, idle cost and energy (estimates, with
+  the price per GPU hour), a table per node and per GPU, and the method and its limits.
+  No claim of a saving that needs the machine to stay on.
+- **Dashboard:** Next.js static export (`web/out`), copied into `internal/webui/dist` and
+  embedded in the server. The browser calls `/v1/*` on the same origin. A "Download report"
+  link points to `/v1/report?days=14`.
+- **Token:** when `SOMNIWATT_TOKEN` is set, the dashboard and GET routes accept HTTP Basic
+  auth (any user name, the token as password) or the Bearer token; POST accepts Bearer only.
+- **Install:** a GitHub Actions workflow builds a `linux/amd64` tarball (both binaries and
+  `install.sh`). `sudo ./install.sh` sets up systemd services; `sudo ./install.sh uninstall`
+  removes them. `make build` builds everything locally.
