@@ -1,6 +1,9 @@
 # SomniWatt
 
-See what your idle GPUs cost. Version 0.1 is in development.
+See what your idle GPUs cost.
+
+**Early version.** Tested with simulated GPUs and a made-up Slurm. Not yet run on a real GPU or a
+real Slurm cluster. Reports from real machines are very welcome: see [CONTRIBUTING](CONTRIBUTING.md).
 
 SomniWatt is for teams that rent or own NVIDIA GPUs. It shows how much money
 and energy idle GPUs waste, and what you could do about it.
@@ -40,9 +43,8 @@ people, the team shown is a person: use group accounts.
 Needs Linux x86_64 with systemd, and the NVIDIA driver where the agent runs.
 No Docker, Node or Go.
 
-The repository is private, so downloading needs access to it. Get
-`somniwatt-VERSION-linux-amd64.tar.gz` from a release or from the `release`
-workflow run on GitHub, copy it to the machine, then:
+Get `somniwatt-VERSION-linux-amd64.tar.gz` from the
+[releases](https://github.com/hanibkt/somniwatt/releases), copy it to the machine, then:
 
 ```sh
 tar -xzf somniwatt-*.tar.gz && cd somniwatt-*/ && sudo ./install.sh
@@ -206,9 +208,15 @@ it as an HTTP Basic password, with any user name.
 - CO2 uses yearly national averages from Ember, processed by Our World in Data (CC BY 4.0).
 - Power that could be cut is a measurement. Selling it to a grid operator is a contract you make.
 - Anyone with the token can approve actions, and the agents have it too: protect it.
+- A job name with a line break in it can forge a job record and distort the figures per team. It
+  cannot put a machine to sleep: Slurm is asked again before each action.
 - Data is kept for 30 days.
 - The server listens on localhost only unless you ask for HTTPS.
 - Not included: user accounts, billing, ML forecasting, DCGM, and Kubernetes
   integration.
 - The token is a simple shared secret, not full user login.
 - All money and energy numbers are estimates.
+
+## License
+
+[Apache License 2.0](LICENSE)

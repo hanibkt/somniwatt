@@ -49,7 +49,8 @@ package: web
 	mkdir -p bin/$(PKG)
 	$(call build_server,CGO_ENABLED=0 GOOS=linux GOARCH=amd64,bin/$(PKG)/somniwatt-server)
 	CC="$(CC)" CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build $(GOFLAGS_REL) -o bin/$(PKG)/somniwatt-agent ./cmd/somniwatt-agent
-	cp packaging/install.sh README.md bin/$(PKG)/
+	cp packaging/install.sh README.md LICENSE NOTICE bin/$(PKG)/
+	sh packaging/licenses.sh >bin/$(PKG)/THIRD_PARTY_LICENSES
 	chmod 755 bin/$(PKG)/install.sh
 	COPYFILE_DISABLE=1 tar -C bin -czf bin/$(PKG).tar.gz $(PKG)
 
