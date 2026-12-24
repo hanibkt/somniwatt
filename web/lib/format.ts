@@ -1,5 +1,9 @@
 export const money = (n: number, currency: string) =>
-  new Intl.NumberFormat("en-US", { style: "currency", currency }).format(n);
+  new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency,
+    maximumFractionDigits: Math.abs(n) >= 1000 ? 0 : 2, // cents would claim a precision we do not have
+  }).format(n);
 
 // GPU hours: one decimal below 10, whole numbers above.
 export const hours = (h: number) =>

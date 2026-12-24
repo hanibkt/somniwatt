@@ -94,7 +94,7 @@ func Handler(s *Store, token string) http.Handler {
 		}
 		var req api.ActionRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10))
-		if err := dec.Decode(&req); err != nil {
+		if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}

@@ -54,10 +54,13 @@ func Assign(nodes []api.Node, rising bool, c Config) map[string]string {
 	slices.SortFunc(idle, func(a, b idleNode) int {
 		return cmp.Or(cmp.Compare(a.sec, b.sec), cmp.Compare(a.name, b.name))
 	})
-	for i, n := range idle {
+	for _, n := range idle {
 		switch {
-		case i < warm:
+		case n.job && !rising: // a node that a job holds is not ready for another
+			levels[n.name] = api.LevelLight
+		case warm > 0:
 			levels[n.name] = api.LevelWarm
+			warm--
 		case !n.job && time.Duration(n.sec)*time.Second >= c.DeepAfter:
 			levels[n.name] = api.LevelDeep
 		default:

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -55,7 +56,9 @@ func scontrol(ctx context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "scontrol", args...)
-	cmd.Env = append(os.Environ(), "SLURM_TIME_FORMAT=standard")
+	cmd.Env = append(slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "SOMNIWATT_")
+	}), "SLURM_TIME_FORMAT=standard")
 	cmd.WaitDelay = time.Second
 	out := &capped{max: maxOutput}
 	cmd.Stdout = out
@@ -86,6 +89,17 @@ func (c client) Jobs(ctx context.Context) ([]api.Job, error) {
 }
 
 func (c client) Sleep(ctx context.Context, node string) error {
+	if err := checkNode(node); err != nil {
+		return err
+	}
+	// Jobs without a GPU are not in Jobs, so ask whether the node is really free.
+	out, err := c.run(ctx, "show", "node", node, "-o")
+	if err != nil {
+		return err
+	}
+	if !freeNode(string(out)) {
+		return ErrNotFree
+	}
 	// POWER_DOWN_ASAP drains the node: running jobs finish first.
 	return c.power(ctx, node, "POWER_DOWN_ASAP")
 }
@@ -100,6 +114,17 @@ func (c client) power(ctx context.Context, node, state string) error {
 	}
 	_, err := c.run(ctx, "update", "NodeName="+node, "State="+state)
 	return err
+}
+
+// ErrNotFree means that Slurm has work, or plans some, for the node.
+var ErrNotFree = errors.New("Slurm says this node is not free")
+
+func freeNode(line string) bool {
+	state, ok1 := field(line, "State")
+	cpus, ok2 := field(line, "CPUAlloc")
+	base, flags, _ := strings.Cut(state, "+")
+	return ok1 && ok2 && base == "IDLE" && cpus == "0" &&
+		!strings.Contains(flags, "PLANNED") && !strings.Contains(flags, "RESERVED") && !strings.Contains(flags, "POWER")
 }
 
 var nodeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$`)

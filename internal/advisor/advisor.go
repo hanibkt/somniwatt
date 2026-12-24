@@ -124,6 +124,7 @@ func keepAwake(rise float64) api.Recommendation {
 type heldJob struct {
 	id, team    string
 	total, idle int
+	online      int   // GPUs of the job that report now
 	sec         int64 // shortest idle time among the idle GPUs
 	where       []place
 }
@@ -147,6 +148,7 @@ func freeJobs(in Input, nodes []api.Node) []api.Recommendation {
 				jobs[g.JobID] = j
 			}
 			j.total++
+			j.online++
 			j.team = cmp.Or(j.team, g.Team)
 			if g.State != api.StateIdle {
 				continue
@@ -224,6 +226,9 @@ func freeJob(in Input, j *heldJob) api.Recommendation {
 		}
 		r.Title = fmt.Sprintf("Free %s held by %s", count(j.idle, "GPU"), holder)
 		r.Do = fmt.Sprintf("Ask the team whether the job still needs %d GPUs. If not, resubmit it with %d.", j.total, j.total-j.idle)
+		if j.online < j.total { // the others cannot be judged
+			r.Do = fmt.Sprintf("Ask the team whether the job still needs all its %d GPUs.", j.total)
+		}
 	}
 	if in.Slurm && safeName.MatchString(j.id) {
 		r.Command = "scontrol show job " + j.id // only shows the job
@@ -258,24 +263,20 @@ func indexes(gpus []api.GPUStatus) []int {
 	return out
 }
 
-// switchOff advises on idle nodes: those that could be off, and the last one
-// kept ready when nothing at all is working.
+// switchOff advises on idle nodes: those that could be off, and the only
+// one there is.
 func switchOff(in Input, nodes []api.Node) []api.Recommendation {
 	allIdle := true
-	ready := []string{} // nodes that are not at level deep
 	for _, n := range nodes {
 		for _, g := range n.GPUs {
 			allIdle = allIdle && g.State == api.StateIdle
-		}
-		if n.Level != api.LevelDeep {
-			ready = append(ready, n.Name)
 		}
 	}
 
 	items := []api.Recommendation{}
 	for _, n := range nodes {
 		deep := n.Level == api.LevelDeep
-		only := allIdle && len(ready) == 1 && ready[0] == n.Name
+		only := allIdle && len(nodes) == 1
 		if !idleNode(n) || !deep && !only {
 			continue
 		}
@@ -291,7 +292,7 @@ func switchOff(in Input, nodes []api.Node) []api.Recommendation {
 		r := api.Recommendation{
 			Node: n.Name,
 			Reason: fmt.Sprintf("%s %s not worked for %s. Keeping it on costs %s per hour.",
-				where([]place{{name, indexes(n.GPUs)}}), verb, duration(shortestIdle(n.GPUs)), money(in, cost)),
+				allOf(len(n.GPUs), name), verb, duration(shortestIdle(n.GPUs)), money(in, cost)),
 			EstSavingPerHour: cost,
 			EstSavingW:       watts,
 		}
@@ -300,8 +301,10 @@ func switchOff(in Input, nodes []api.Node) []api.Recommendation {
 			r.Title = "Release or switch off " + name
 			r.Do = "If nobody needs it soon, release it, rent it out or switch it off. Money is saved only then."
 			r.Caution = "Turning it back on takes minutes, so a new job may have to wait."
-			if in.Slurm && safeName.MatchString(n.Name) {
-				r.Command = "sudo scontrol update NodeName=" + n.Name + " State=POWER_DOWN_ASAP"
+			// Slurm knows the name without its domain; "all" would mean every node.
+			host, _, _ := strings.Cut(n.Name, ".")
+			if in.Slurm && safeName.MatchString(host) && !strings.EqualFold(host, "all") {
+				r.Command = "sudo scontrol update NodeName=" + host + " State=POWER_DOWN_ASAP"
 			}
 		} else {
 			r.Type = api.RecOnlyNode
@@ -341,9 +344,9 @@ func unload(in Input, n api.Node) []api.Recommendation {
 		Type:  api.RecUnload,
 		Node:  n.Name,
 		Title: "Close what is still loaded on " + name,
-		Reason: fmt.Sprintf("%s %s not worked for %s but still %s %.1f GiB. Idle time there costs %s per hour.",
+		Reason: fmt.Sprintf("%s %s not worked for %s but still %s %.1f GiB.",
 			where([]place{{name, indexes(loaded)}}), have, duration(shortestIdle(loaded)), hold,
-			float64(used)/1024, money(in, float64(len(loaded))*in.GPUHourlyPrice)),
+			float64(used)/1024),
 		Do:      "Find the program still using the memory and close it if nobody needs it. This frees memory, not money.",
 		Caution: "It may be a service that is waiting for requests.",
 	}}
@@ -408,6 +411,14 @@ func where(places []place) string {
 		return count(n, "GPU") + " of " + short(places[0].node, 24)
 	}
 	return fmt.Sprintf("%d GPUs on %d machines", n, len(places))
+}
+
+// allOf says "All 4 GPUs of node-1".
+func allOf(n int, node string) string {
+	if n == 1 {
+		return "The only GPU of " + node
+	}
+	return fmt.Sprintf("All %d GPUs of %s", n, node)
 }
 
 func count(n int, what string) string {

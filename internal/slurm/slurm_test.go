@@ -151,8 +151,12 @@ func TestRunErrors(t *testing.T) {
 }
 
 func TestPower(t *testing.T) {
+	node := "NodeName=gpu-01 CPUAlloc=0 CPUTot=64 State=IDLE+CLOUD ThreadsPerCore=2"
 	var got []string
 	c := client{run: func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] == "show" {
+			return []byte(node), nil
+		}
 		got = args
 		return nil, nil
 	}}
@@ -172,6 +176,27 @@ func TestPower(t *testing.T) {
 			if call.f(ctx, bad) == nil || got != nil || NewSim().Sleep(ctx, bad) == nil || NewSim().Wake(ctx, bad) == nil {
 				t.Errorf("%q accepted", bad)
 			}
+		}
+	}
+}
+
+func TestSleepOnlyAFreeNode(t *testing.T) {
+	for line, free := range map[string]bool{
+		"NodeName=a CPUAlloc=0 State=IDLE Weight=1":               true,
+		"NodeName=a CPUAlloc=4 State=MIXED Weight=1":              false,
+		"NodeName=a CPUAlloc=0 State=IDLE+PLANNED Weight=1":       false,
+		"NodeName=a CPUAlloc=0 State=IDLE+POWERING_DOWN Weight=1": false,
+		"NodeName=a CPUAlloc=0 State=DOWN Weight=1":               false,
+		"NodeName=a State=IDLE Weight=1":                          false,
+		"":                                                        false,
+	} {
+		updated := false
+		c := client{run: func(_ context.Context, args ...string) ([]byte, error) {
+			updated = updated || args[0] == "update"
+			return []byte(line), nil
+		}}
+		if err := c.Sleep(context.Background(), "a"); (err == nil) != free || updated != free {
+			t.Errorf("%q: err %v, updated %v", line, err, updated)
 		}
 	}
 }

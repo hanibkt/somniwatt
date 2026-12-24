@@ -11,6 +11,7 @@ import (
 	"github.com/hanibkt/somniwatt/internal/advisor"
 	"github.com/hanibkt/somniwatt/internal/api"
 	"github.com/hanibkt/somniwatt/internal/replay"
+	"github.com/hanibkt/somniwatt/internal/slurm"
 )
 
 const (
@@ -64,6 +65,10 @@ func (s *Store) slurmState(now time.Time) string {
 
 // ReadJobs asks Slurm for the running jobs.
 func (s *Store) ReadJobs(ctx context.Context) error {
+	s.mu.Lock()
+	s.asked++
+	number := s.asked
+	s.mu.Unlock()
 	jobs, err := s.Slurm.Jobs(ctx)
 	if err != nil {
 		return err
@@ -76,7 +81,9 @@ func (s *Store) ReadJobs(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.jobs, s.jobsAt = byGPU, s.now()
+	if number > s.answered {
+		s.jobs, s.jobsAt, s.answered = byGPU, s.now(), number
+	}
 	return nil
 }
 
@@ -225,6 +232,8 @@ const (
 	errHasJob     = refused("A job holds GPUs on this node.")
 	errNotDeep    = refused("This node is working, was idle too briefly, or is kept ready for the next job.")
 	errRepeated   = refused("The same request was just sent. Give Slurm a few minutes.")
+	errSameName   = refused("Two nodes share this short name, so Slurm could switch off the wrong one.")
+	errNotFree    = refused("Slurm says this node is not free: it has work, or some is planned.")
 	errKind       = refused("The kind must be sleep or wake.")
 )
 
@@ -238,6 +247,8 @@ func (s *Store) Act(ctx context.Context, r api.ActionRequest) (api.Action, error
 	case r.Kind != api.ActionSleep && r.Kind != api.ActionWake:
 		return a, errKind
 	}
+	s.acting.Lock()
+	defer s.acting.Unlock()
 	if r.Kind == api.ActionSleep {
 		if err := s.ReadJobs(ctx); err != nil {
 			return a, errNotReady
@@ -251,7 +262,11 @@ func (s *Store) Act(ctx context.Context, r api.ActionRequest) (api.Action, error
 	if r.Kind == api.ActionSleep {
 		do = s.Slurm.Sleep
 	}
-	if err := do(ctx, shortName(r.Node)); err != nil {
+	err := do(ctx, shortName(r.Node))
+	if errors.Is(err, slurm.ErrNotFree) {
+		return a, errNotFree
+	}
+	if err != nil {
 		a.State, a.Error = api.ActionFailed, err.Error()
 	}
 	s.mu.Lock()
@@ -260,7 +275,7 @@ func (s *Store) Act(ctx context.Context, r api.ActionRequest) (api.Action, error
 	if a.State == api.ActionSent && r.Kind == api.ActionSleep {
 		s.asleep[r.Node] = true
 	}
-	_, err := s.db.Exec(`INSERT INTO actions VALUES (?, ?, ?, ?, ?)`, a.Time.Unix(), a.Node, a.Kind, a.State, a.Error)
+	_, err = s.db.Exec(`INSERT INTO actions VALUES (?, ?, ?, ?, ?)`, a.Time.Unix(), a.Node, a.Kind, a.State, a.Error)
 	return a, err
 }
 
@@ -280,6 +295,11 @@ func (s *Store) allow(r api.ActionRequest) error {
 		}
 		if now.Sub(time.Unix(last, 0)) < s.WakeTime {
 			return errRepeated
+		}
+		for name := range s.nodes {
+			if name != n.Name && shortName(name) == shortName(n.Name) {
+				return errSameName
+			}
 		}
 		if r.Kind == api.ActionWake {
 			return nil

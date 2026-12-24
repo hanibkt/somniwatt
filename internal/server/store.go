@@ -41,12 +41,13 @@ type nodeState struct {
 	seen    time.Time
 	gpus    []gpuState
 	recent  []utilSample // the last advisor.RiseWindow
-	restKWh float64      // energy since the whole node stopped working
+	free    time.Time    // a rest cannot start earlier: a job held a GPU, or the GPUs changed
+	restKWh float64      // energy since the rest started
 }
 
-// restSince is when the last working GPU of the node stopped, zero if one works.
+// restSince is when the node last had work or a job, zero if a GPU works now.
 func (n *nodeState) restSince() time.Time {
-	var t time.Time
+	t := n.free
 	for _, g := range n.gpus {
 		if g.belowSince.IsZero() {
 			return time.Time{}
@@ -81,9 +82,12 @@ type Store struct {
 	covered time.Time // end of the last time counted as observed
 	pruned  time.Time
 
-	jobs   map[api.GPURef]api.Job // by short node name
-	jobsAt time.Time              // last successful reading
-	asleep map[string]bool        // nodes put to sleep and not seen since
+	acting sync.Mutex // one action at a time
+
+	jobs            map[api.GPURef]api.Job // by short node name
+	jobsAt          time.Time              // last successful reading
+	asked, answered int                    // numbers the questions to Slurm, so that an old answer never wins
+	asleep          map[string]bool        // nodes put to sleep and not seen since
 
 	flexW     float64 // cached, see flex
 	flexHours int
@@ -146,7 +150,7 @@ func (s *Store) Add(r api.Report) error {
 
 	// Time between two samples counts only if the node stayed online.
 	gap := now.Sub(n.seen)
-	observed := !n.seen.IsZero() && gap <= offlineAfter
+	observed := !n.seen.IsZero() && gap >= 0 && gap <= offlineAfter
 	before := map[string]time.Time{}
 	var usage []gpuUsage
 	var rest *restSpan
@@ -184,14 +188,17 @@ func (s *Store) Add(r api.Report) error {
 		}
 	}
 	slices.SortFunc(gpus, func(a, b gpuState) int { return a.Index - b.Index })
+	held := s.held(r.Node, gpus)
+	if held || s.slurmState(now) == "error" || !sameGPUs(n.gpus, gpus) {
+		n.free = now
+	}
 	n.gpus, n.seen = gpus, now
 	delete(s.asleep, r.Node)
 
-	// A rest ends when work comes back, or starts again when another GPU stops later.
 	if since := n.restSince(); rest == nil || !since.Equal(rest.start) {
 		n.restKWh = 0
 		if rest != nil {
-			rest.resumed = true
+			rest.resumed = held || since.IsZero()
 		}
 	}
 	if !observed {
@@ -209,6 +216,15 @@ func (s *Store) Add(r api.Report) error {
 	n.recent = n.recent[old:]
 
 	return s.save(now, r.Node, usage, rest, fleetSeconds, s.point(now))
+}
+
+// held reports whether a job holds a GPU of the node.
+func (s *Store) held(node string, gpus []gpuState) bool {
+	return slices.ContainsFunc(gpus, func(g gpuState) bool { return s.job(node, g.Index).ID != "" })
+}
+
+func sameGPUs(a, b []gpuState) bool {
+	return slices.EqualFunc(a, b, func(x, y gpuState) bool { return key(x.GPU) == key(y.GPU) })
 }
 
 // usage is what each GPU of a node did since its last sample, taking the values

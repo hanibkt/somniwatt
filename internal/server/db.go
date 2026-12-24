@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"os"
 	"time"
 
 	"github.com/hanibkt/somniwatt/internal/api"
@@ -18,7 +19,7 @@ const (
 
 // points is the fleet over time, one row per pointStep. usage (per GPU) and
 // fleet are sums per hour, so their size does not depend on the agent interval.
-// rests are the times a whole node did no work, in unix seconds.
+// rests are the times a whole node had no work and no job, in unix seconds.
 const schema = `
 CREATE TABLE IF NOT EXISTS points (
 	bucket INTEGER PRIMARY KEY, t INTEGER NOT NULL,
@@ -45,6 +46,12 @@ CREATE TABLE IF NOT EXISTS actions (
 `
 
 func openDB(path string) (*sql.DB, error) {
+	// The history says who uses what: only this user may read it.
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
 	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() +
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)

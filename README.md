@@ -5,12 +5,26 @@ See what your idle GPUs cost. Version 0.1 is in development.
 SomniWatt is for teams that rent or own NVIDIA GPUs. It shows how much money
 and energy idle GPUs waste, and what you could do about it.
 
-## What 0.1 does
+## What it does
 
-- It only advises. It reads GPU metrics and says what it would do.
-- It never changes a machine. It does not power off, limit, or sleep GPUs,
-  and it does not move jobs.
-- Acting on machines is left for later. A mistake could kill a customer's job.
+- **Measures** every GPU: work, memory, temperature, power, and what idle time costs.
+- **Proves before acting.** It replays your own last 14 days and shows how many GPU hours
+  sleeping idle machines would have freed, and which work would have waited.
+- **Advises** in plain words: which job holds GPUs it does not use, which machine could sleep.
+- **Links GPUs to teams**, with Slurm.
+- **Estimates CO2**, and the power that could be cut without touching any work.
+- **Acts only if you allow it**, and only when a person approves. It can put a free machine to
+  sleep, or wake it, through Slurm's own power saving. It never cancels a job.
+
+By default it only observes and changes nothing.
+
+## What it never sees
+
+The agent sends GPU counters only: number, model, work, memory amount, temperature and power. From
+Slurm the server keeps the job number, the team (account), the start time and the GPUs held. It
+does not keep user names, job names, commands, scripts or paths, and never reads files or the
+contents of GPU memory. Nothing leaves your servers. If your Slurm accounts are named after
+people, the team shown is a person: use group accounts.
 
 ## Parts
 
@@ -124,16 +138,25 @@ live nodes, a history chart, and a list of advice.
 
 ## How the advice works
 
-- A GPU is **idle** when utilisation stays below 5 % for `idle-after`.
-  Before that it is `busy` or `cooling`.
-- `power_cap`: an idle GPU on a node that has busy GPUs. Usually it can only
-  be limited, not powered off.
-- `node_sleep`: every GPU on a node is idle. The last awake node is never
-  suggested for sleep.
-- `place_here`: where a new job could go. Running jobs are never moved.
-- `keep_awake`: fleet use rose by 15 points or more in 5 minutes. Nothing is
-  slept, and a spare is woken.
-- A node with no sample for 30 s is `offline` and gets no advice.
+- A GPU is **idle** when it works less than 5 % of the time for `idle-after`.
+- Each idle machine has a level: **warm** (kept ready, `warm-nodes`), **light** (on, could be
+  unloaded) or **deep** (idle for `sleep-after`, could be off).
+- When use rises by 15 points or more in 5 minutes, every idle machine is kept ready.
+- A machine whose GPUs a job holds is never told to sleep.
+- A machine with no sample for 30 s is `offline` and gets no advice.
+
+## Slurm
+
+On a machine where `scontrol` works:
+
+```sh
+sudo ./install.sh --slurm --country FR
+```
+
+Add `--allow-actions` to approve sleep and wake from the dashboard. This needs Slurm's power saving
+(`SuspendProgram`, `ResumeProgram`) to be set up, and the right for the `somniwatt` user to update
+nodes. Before each sleep SomniWatt asks Slurm again whether the machine is free.
+Not yet tried on a real Slurm cluster.
 
 ## Money and energy
 
@@ -161,6 +184,9 @@ Server flags:
 - `-idle-after` (default `10m`)
 - `-gpu-hourly-price` (default `2.5`, only an example)
 - `-currency` (default `USD`): 3-letter code of that price
+- `-country` or `-carbon-g-per-kwh`: for the CO2 estimate
+- `-warm-nodes` (default 1), `-sleep-after` (default `30m`), `-wake-time` (default `5m`)
+- `-slurm` (`off`, `on`, or `sim` for a demo), `-allow-actions`
 - `-tls-cert`, `-tls-key`: serve HTTPS
 - `-make-cert FOLDER`, `-cert-host NAME`: write a self-signed certificate and exit
 
@@ -176,7 +202,10 @@ it as an HTTP Basic password, with any user name.
 
 ## Limits
 
-- 0.1 changes nothing. It only shows advice.
+- The replay is an estimate: freed hours are worth money only if they are sold or used.
+- CO2 uses yearly national averages from Ember, processed by Our World in Data (CC BY 4.0).
+- Power that could be cut is a measurement. Selling it to a grid operator is a contract you make.
+- Anyone with the token can approve actions, and the agents have it too: protect it.
 - Data is kept for 30 days.
 - The server listens on localhost only unless you ask for HTTPS.
 - Not included: user accounts, billing, ML forecasting, DCGM, and Kubernetes

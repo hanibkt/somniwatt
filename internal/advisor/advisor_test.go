@@ -91,7 +91,7 @@ func TestAdvise(t *testing.T) {
 		{"single PC", nodes(node("pc", warm, idle(0))), 0, []string{"only_node:pc"}},
 		{"single PC at deep", nodes(node("pc", deep, idle(0))), 0, []string{"node_sleep:pc"}},
 		{"last ready node", nodes(node("a", warm, idle(0)), node("b", deep, idle(0), idle(1))), 0,
-			[]string{"node_sleep:b", "only_node:a"}},
+			[]string{"node_sleep:b"}},
 		{"two ready nodes", nodes(node("a", warm, idle(0)), node("b", light, idle(0))), 0, []string{}},
 		{"rise below threshold", nodes(node("a", warm, idle(0))), 14.9, []string{"only_node:a"}},
 		{"rise blocks sleep", nodes(node("a", warm, idle(0)), node("b", deep, idle(0))), 15, []string{"keep_awake"}},

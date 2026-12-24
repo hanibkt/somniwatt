@@ -105,14 +105,15 @@ Node-hosted dashboard.
   listens on port 8443 with a self-signed certificate; agents pin a copy of it (`-ca`). The server
   refuses to listen beyond localhost without a token.
 
-## 0.2: proof before action
+## Added to 0.1: proof before action
 What sets SomniWatt apart: it shows, on the customer's own past data, what sleeping idle nodes
 would have freed and which work would have waited, before anything is touched. This replaces the
 lines above that rule out jobs, actions and a rise-only view. Types are in `internal/api/api.go`.
 
 - **Jobs** (`internal/slurm`): with `-slurm`, the server reads running jobs from Slurm and links each
   GPU to a job and a team (the Slurm account). Kept: job id, team, start, GPUs. Never kept: user
-  names, job names, commands, scripts, paths. Nothing inside a job, a file or GPU memory is read.
+  names, job names, commands, scripts, paths. If a site names its accounts after people, the team
+  is a person: use group accounts there. Nothing inside a job, a file or GPU memory is read.
 - **Replay** (`internal/replay`): three policies on the real idle spans of whole nodes. Cautious:
   sleep after 60 min, 2 nodes warm. Balanced: 30 min, 1 warm. Maximum: 10 min, 0 warm.
 - **Levels** (`internal/levels`): active, warm (kept ready), light (on, no model loaded), deep (could
