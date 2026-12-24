@@ -74,7 +74,7 @@ func TestAdvise(t *testing.T) {
 			[]string{"keep_awake", "power_cap:a:1"}},
 	}
 	for _, tc := range tests {
-		items := Advise(Input{Nodes: tc.nodes, UtilRise: tc.rise, GPUHourlyUSD: 2.5})
+		items := Advise(Input{Nodes: tc.nodes, UtilRise: tc.rise, GPUHourlyPrice: 2.5})
 		got := []string{}
 		for _, r := range items {
 			got = append(got, r.ID)
@@ -86,14 +86,14 @@ func TestAdvise(t *testing.T) {
 }
 
 func TestAdviseDetails(t *testing.T) {
-	items := Advise(Input{GPUHourlyUSD: 2.5, Nodes: []api.Node{
+	items := Advise(Input{GPUHourlyPrice: 2.5, Nodes: []api.Node{
 		node("a", api.StateActive, gpu(0, api.StateBusy, 40, 1000), gpu(1, api.StateBusy, 70, 9000)),
 		node("b", api.StateIdle, gpu(0, api.StateIdle, 0, 1), gpu(1, api.StateIdle, 0, 1)),
 	}})
 	if len(items) != 2 {
 		t.Fatalf("got %+v", items)
 	}
-	if s := items[0]; s.EstSavingUSDPerHour != 5 || s.EstSavingW != 100 {
+	if s := items[0]; s.EstSavingPerHour != 5 || s.EstSavingW != 100 {
 		t.Errorf("sleep saving: %+v", s)
 	}
 	if p := items[1]; p.Node != "a" || p.GPUIndex == nil || *p.GPUIndex != 1 {

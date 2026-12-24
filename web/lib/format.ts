@@ -1,6 +1,5 @@
-const usdFmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-
-export const usd = (n: number) => usdFmt.format(n);
+export const money = (n: number, currency: string) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency }).format(n);
 
 export const power = (w: number) =>
   w >= 1000 ? `${(w / 1000).toFixed(2)} kW` : `${Math.round(w)} W`;

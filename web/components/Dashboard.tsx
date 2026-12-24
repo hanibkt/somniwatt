@@ -117,7 +117,7 @@ export default function Dashboard() {
         {data && nodes.length > 0 && (
           <div className={error ? "stale" : undefined}>
             <Summary overview={data.overview} />
-            <Advice items={data.recommendations.items ?? []} />
+            <Advice items={data.recommendations.items ?? []} currency={data.overview.currency} />
             <History points={data.history.points ?? []} />
             <Nodes nodes={nodes} />
           </div>

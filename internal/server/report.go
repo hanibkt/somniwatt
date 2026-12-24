@@ -26,7 +26,7 @@ type reportRow struct {
 	Node, Model                    string
 	Index, GPUs                    int
 	observedS, utilS, idleS, idleK float64
-	hourlyUSD                      float64
+	hourlyPrice                    float64
 }
 
 func (r *reportRow) add(o reportRow) {
@@ -39,7 +39,7 @@ func (r *reportRow) add(o reportRow) {
 
 func (r reportRow) ObservedHours() string { return fmt.Sprintf("%.1f", r.observedS/3600) }
 func (r reportRow) IdleHours() string     { return fmt.Sprintf("%.1f", r.idleS/3600) }
-func (r reportRow) IdleCost() string      { return fmt.Sprintf("%.2f", r.idleS/3600*r.hourlyUSD) }
+func (r reportRow) IdleCost() string      { return fmt.Sprintf("%.2f", r.idleS/3600*r.hourlyPrice) }
 func (r reportRow) IdleKWh() string       { return fmt.Sprintf("%.2f", r.idleK) }
 func (r reportRow) AvgUtil() string       { return percent(r.utilS/100, r.observedS) }
 func (r reportRow) IdleShare() string     { return percent(r.idleS, r.observedS) }
@@ -56,6 +56,7 @@ type report struct {
 	From, To                        string
 	PeriodHours, ObservedHours      string
 	ObservedShare, Price, IdleAfter string
+	Currency                        string
 	Total                           reportRow
 	NodeCount                       int
 	Nodes, GPUs                     []reportRow
@@ -71,9 +72,10 @@ func (s *Store) report(days int) (report, error) {
 		Days:      days,
 		From:      from.Format(layout),
 		To:        now.Format(layout),
-		Price:     strconv.FormatFloat(s.hourlyUSD, 'f', 2, 64),
+		Price:     strconv.FormatFloat(s.hourlyPrice, 'f', 2, 64),
 		IdleAfter: s.idleAfter.String(),
-		Total:     reportRow{hourlyUSD: s.hourlyUSD},
+		Currency:  s.currency,
+		Total:     reportRow{hourlyPrice: s.hourlyPrice},
 	}
 
 	var observed float64
@@ -93,13 +95,13 @@ func (s *Store) report(days int) (report, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		g := reportRow{hourlyUSD: s.hourlyUSD}
+		g := reportRow{hourlyPrice: s.hourlyPrice}
 		if err := rows.Scan(&g.Node, &g.Index, &g.Model, &g.observedS, &g.utilS, &g.idleS, &g.idleK); err != nil {
 			return out, err
 		}
 		out.GPUs = append(out.GPUs, g)
 		if len(out.Nodes) == 0 || out.Nodes[len(out.Nodes)-1].Node != g.Node {
-			out.Nodes = append(out.Nodes, reportRow{Node: g.Node, hourlyUSD: s.hourlyUSD})
+			out.Nodes = append(out.Nodes, reportRow{Node: g.Node, hourlyPrice: s.hourlyPrice})
 		}
 		out.Nodes[len(out.Nodes)-1].add(g)
 		out.Total.add(g)

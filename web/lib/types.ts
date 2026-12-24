@@ -28,15 +28,16 @@ export interface Totals {
   busy: number;
   idle: number;
   powerW: number;
-  idleCostPerHourUSD: number;
-  wastedUSD: number;
+  idleCostPerHour: number;
+  wastedCost: number;
   idleKWh: number;
   observedSec: number;
 }
 
 export interface Overview {
   updatedAt: string;
-  gpuHourlyUSD: number;
+  currency: string;
+  gpuHourlyPrice: number;
   totals: Totals;
   nodes: Node[] | null;
 }
@@ -57,7 +58,7 @@ export interface Recommendation {
   gpuIndex?: number;
   title: string;
   reason: string;
-  estSavingUSDPerHour: number;
+  estSavingPerHour: number;
   estSavingW: number;
 }
 

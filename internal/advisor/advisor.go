@@ -33,9 +33,9 @@ func State(utilPct float64, belowSince, now time.Time, idleAfter time.Duration) 
 
 // Input is what the rules look at. Nodes must be sorted by name.
 type Input struct {
-	Nodes        []api.Node
-	UtilRise     float64 // change in average fleet utilisation over RiseWindow, in points
-	GPUHourlyUSD float64
+	Nodes          []api.Node
+	UtilRise       float64 // change in average fleet utilisation over RiseWindow, in points
+	GPUHourlyPrice float64
 }
 
 // Advise applies the rules. Offline nodes get no advice.
@@ -89,13 +89,13 @@ func Advise(in Input) []api.Recommendation {
 			}
 			if !rising {
 				items = append(items, api.Recommendation{
-					ID:                  api.RecNodeSleep + ":" + n.Name,
-					Type:                api.RecNodeSleep,
-					Node:                n.Name,
-					Title:               fmt.Sprintf("Put %s to sleep or release it", n.Name),
-					Reason:              fmt.Sprintf("All %d GPUs are idle and another node stays ready. Estimate; money is saved only if the machine is released or switched off.", idle),
-					EstSavingUSDPerHour: float64(idle) * in.GPUHourlyUSD,
-					EstSavingW:          watts,
+					ID:               api.RecNodeSleep + ":" + n.Name,
+					Type:             api.RecNodeSleep,
+					Node:             n.Name,
+					Title:            fmt.Sprintf("Put %s to sleep or release it", n.Name),
+					Reason:           fmt.Sprintf("All %d GPUs are idle and another node stays ready. Estimate; money is saved only if the machine is released or switched off.", idle),
+					EstSavingPerHour: float64(idle) * in.GPUHourlyPrice,
+					EstSavingW:       watts,
 				})
 			}
 			continue

@@ -42,7 +42,9 @@ sudo cat /etc/somniwatt/token.env
 ```
 
 Open `http://127.0.0.1:8090` and sign in with any user name and the token as
-password. Set your own GPU price with `sudo ./install.sh --gpu-hourly-usd 3.1`.
+password. Set your own GPU price with `sudo ./install.sh --gpu-hourly-price 3.1 --currency EUR`.
+Without `--currency` the installer guesses GBP, EUR or USD from the time zone (USD on UTC).
+Amounts are never converted: give the price in that currency.
 Running the installer again upgrades in place and keeps settings and token.
 
 ### Reaching the server from another machine
@@ -141,7 +143,8 @@ Server flags:
 - `-addr` (default `127.0.0.1:8090`)
 - `-db` (default `somniwatt.db`)
 - `-idle-after` (default `10m`)
-- `-gpu-hourly-usd` (default `2.5`)
+- `-gpu-hourly-price` (default `2.5`, only an example)
+- `-currency` (default `USD`): 3-letter code of that price
 
 An installed server reads its settings from `/etc/somniwatt/server.env`; the
 agent reads `/etc/somniwatt/agent.env`. After editing, run

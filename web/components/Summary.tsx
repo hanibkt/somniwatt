@@ -1,5 +1,5 @@
 import type { Overview } from "@/lib/types";
-import { duration, power, usd } from "@/lib/format";
+import { duration, money, power } from "@/lib/format";
 
 export default function Summary({ overview }: { overview: Overview }) {
   const t = overview.totals;
@@ -8,9 +8,9 @@ export default function Summary({ overview }: { overview: Overview }) {
       <h2 id="summary-h" className="label">
         Money spent on idle GPUs (estimate)
       </h2>
-      <p className="big">{usd(t.wastedUSD)}</p>
+      <p className="big">{money(t.wastedCost, overview.currency)}</p>
       <p className="note">
-        {duration(t.observedSec)} observed in the last 30 days. At {usd(overview.gpuHourlyUSD)} per GPU hour. It is saved only if the idle machine is released or
+        {duration(t.observedSec)} observed in the last 30 days. At {money(overview.gpuHourlyPrice, overview.currency)} per GPU hour. It is saved only if the idle machine is released or
         switched off.
       </p>
 
@@ -18,7 +18,7 @@ export default function Summary({ overview }: { overview: Overview }) {
         <div>
           <dt>Idle cost now</dt>
           <dd>
-            {usd(t.idleCostPerHourUSD)}
+            {money(t.idleCostPerHour, overview.currency)}
             <small> / hour, estimate</small>
           </dd>
         </div>

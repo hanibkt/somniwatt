@@ -12,8 +12,10 @@ USER_NAME=somniwatt
 usage() {
 	cat <<USAGE
 Usage:
-  sudo ./install.sh [--addr HOST:PORT] [--gpu-hourly-usd N] [--token-file FILE]
-      Install server and agent on this machine.
+  sudo ./install.sh [--addr HOST:PORT] [--gpu-hourly-price N]
+                    [--currency CODE] [--token-file FILE]
+      Install server and agent on this machine. Without --currency it is
+      guessed from the time zone: GBP, EUR or USD.
   sudo ./install.sh --agent-only --server URL [--token-file FILE]
       Install only the agent, sending to a remote server. Without
       --token-file it asks for the server's token.
@@ -34,6 +36,7 @@ purge=0
 addr=
 server=
 price=
+currency=
 token_file=
 
 while [ $# -gt 0 ]; do
@@ -41,12 +44,13 @@ while [ $# -gt 0 ]; do
 	uninstall) action=uninstall ;;
 	--purge) purge=1 ;;
 	--agent-only) agent_only=1 ;;
-	--addr | --server | --gpu-hourly-usd | --token-file)
+	--addr | --server | --gpu-hourly-price | --currency | --token-file)
 		[ $# -ge 2 ] || die "$1 needs a value"
 		case $1 in
 		--addr) addr=$2 ;;
 		--server) server=$2 ;;
-		--gpu-hourly-usd) price=$2 ;;
+		--gpu-hourly-price) price=$2 ;;
+		--currency) currency=$2 ;;
 		--token-file) token_file=$2 ;;
 		esac
 		shift
@@ -65,8 +69,8 @@ done
 
 [ "$purge" = 0 ] || [ "$action" = uninstall ] || die "--purge only works with uninstall"
 [ -z "$server" ] || [ "$agent_only" = 1 ] || die "--server only works with --agent-only"
-if [ "$agent_only" = 1 ] && [ -n "$addr$price" ]; then
-	die "--addr and --gpu-hourly-usd are server settings"
+if [ "$agent_only" = 1 ] && [ -n "$addr$price$currency" ]; then
+	die "--addr, --gpu-hourly-price and --currency are server settings"
 fi
 
 [ "$(uname -s)" = Linux ] || die "only Linux is supported"
@@ -107,6 +111,20 @@ setting() {
 	sed -n "s/^$2=//p" "$1" | head -n 1
 }
 
+# The currency of the region this machine's time zone is in. Many servers run
+# on UTC, which says nothing: USD then.
+guess_currency() {
+	case $(timedatectl show -p Timezone --value 2>/dev/null || readlink /etc/localtime) in
+	*Europe/London | *Europe/Belfast | *Europe/Jersey | *Europe/Guernsey | *Europe/Isle_of_Man) echo GBP ;;
+	*Europe/Amsterdam | *Europe/Athens | *Europe/Berlin | *Europe/Bratislava | *Europe/Brussels | \
+		*Europe/Busingen | *Europe/Dublin | *Europe/Helsinki | *Europe/Lisbon | *Europe/Ljubljana | \
+		*Europe/Luxembourg | *Europe/Madrid | *Europe/Malta | *Europe/Monaco | *Europe/Paris | \
+		*Europe/Riga | *Europe/Rome | *Europe/Sofia | *Europe/Tallinn | *Europe/Vienna | \
+		*Europe/Vilnius | *Europe/Zagreb | *Asia/Nicosia) echo EUR ;;
+	*) echo USD ;;
+	esac
+}
+
 src=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 [ -f "$src/somniwatt-agent" ] || die "somniwatt-agent not found next to install.sh"
 [ "$agent_only" = 1 ] || [ -f "$src/somniwatt-server" ] ||
@@ -123,8 +141,14 @@ if [ "$agent_only" = 1 ]; then
 else
 	[ -n "$addr" ] || addr=$(setting "$ETC/server.env" SOMNIWATT_ADDR)
 	[ -n "$addr" ] || addr=127.0.0.1:8090
-	[ -n "$price" ] || price=$(setting "$ETC/server.env" SOMNIWATT_GPU_HOURLY_USD)
+	[ -n "$price" ] || price=$(setting "$ETC/server.env" SOMNIWATT_GPU_HOURLY_PRICE)
 	[ -n "$price" ] || price=2.5
+	[ -n "$currency" ] || currency=$(setting "$ETC/server.env" SOMNIWATT_CURRENCY)
+	[ -n "$currency" ] || currency=$(guess_currency)
+	case $currency in
+	[A-Z][A-Z][A-Z]) ;;
+	*) die "--currency must be a 3-letter code such as USD, EUR or GBP" ;;
+	esac
 	idle=$(setting "$ETC/server.env" SOMNIWATT_IDLE_AFTER)
 	[ -n "$idle" ] || idle=10m
 	case $addr in
@@ -133,7 +157,7 @@ else
 	*) die "--addr must be HOST:PORT" ;;
 	esac
 	case $price in
-	'' | *[!0-9.]* | *.*.* | .) die "--gpu-hourly-usd must be a number" ;;
+	'' | *[!0-9.]* | *.*.* | .) die "--gpu-hourly-price must be a number" ;;
 	esac
 	port=${addr##*:}
 	host=${addr%:*}
@@ -201,7 +225,8 @@ else
 
 	cat >"$ETC/server.env" <<SETTINGS
 SOMNIWATT_ADDR=$addr
-SOMNIWATT_GPU_HOURLY_USD=$price
+SOMNIWATT_GPU_HOURLY_PRICE=$price
+SOMNIWATT_CURRENCY=$currency
 SOMNIWATT_IDLE_AFTER=$idle
 SETTINGS
 
@@ -217,7 +242,7 @@ User=$USER_NAME
 Group=$USER_NAME
 EnvironmentFile=$ETC/token.env
 EnvironmentFile=$ETC/server.env
-ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-usd \${SOMNIWATT_GPU_HOURLY_USD}
+ExecStart=$BIN/somniwatt-server -addr \${SOMNIWATT_ADDR} -db $DATA/somniwatt.db -idle-after \${SOMNIWATT_IDLE_AFTER} -gpu-hourly-price \${SOMNIWATT_GPU_HOURLY_PRICE} -currency \${SOMNIWATT_CURRENCY}
 WorkingDirectory=$DATA
 Restart=on-failure
 RestartSec=5
@@ -316,6 +341,7 @@ if [ "$agent_only" = 1 ]; then
 else
 	echo "SomniWatt installed. Dashboard: $server"
 	[ "$new_token" = 0 ] || echo "A new access token was generated."
+	echo "Estimates use $price $currency per GPU hour. Set yours: --gpu-hourly-price, --currency."
 	echo "Read the token: sudo cat $ETC/token.env"
 	echo "Sign in with any user name and the token as password."
 fi

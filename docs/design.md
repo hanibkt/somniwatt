@@ -42,8 +42,8 @@ builds get a stub that says so. The simulator works everywhere.
 - A node with no sample for 30 s is `offline` and gets no advice.
 
 ## Money and energy
-- `idleCostPerHourUSD` = number of idle GPUs x price per GPU hour (`-gpu-hourly-usd`, default 2.5).
-- `wastedUSD` and `idleKWh` accumulate only over what the server has observed since it
+- `idleCostPerHour` = number of idle GPUs x price per GPU hour (`-gpu-hourly-price`, default 2.5).
+- `wastedCost` and `idleKWh` accumulate only over what the server has observed since it
   started (at most 24 h). The dashboard says so. This money is only saved if the machine
   is actually released or switched off.
 - Every price and saving is shown as an estimate.
@@ -62,7 +62,7 @@ server side, so the token never reaches the browser.
 ## Flags
 - agent: `-server` (http://127.0.0.1:8090), `-interval` (5s), `-node` (hostname),
   `-sim`, `-sim-nodes` (3), `-sim-gpus` (4)
-- server: `-addr`, `-idle-after` (10m), `-gpu-hourly-usd` (2.5)
+- server: `-addr`, `-idle-after` (10m), `-gpu-hourly-price` (2.5), `-currency` (USD)
 - dashboard env: `SOMNIWATT_API_URL` (default http://127.0.0.1:8090), `SOMNIWATT_TOKEN`
 
 ## Dashboard (one page)
@@ -98,3 +98,6 @@ Node-hosted dashboard.
 - **Install:** a GitHub Actions workflow builds a `linux/amd64` tarball (both binaries and
   `install.sh`). `sudo ./install.sh` sets up systemd services; `sudo ./install.sh uninstall`
   removes them. `make build` builds everything locally.
+- **Currency:** one per server (`-currency`, ISO 4217). The installer guesses GBP, EUR or USD
+  from the time zone. Nothing is converted; the price is given in that currency. The database
+  stores hours, not money, so changing price or currency restates the whole history.

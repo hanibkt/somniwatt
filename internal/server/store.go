@@ -43,29 +43,31 @@ type nodeState struct {
 
 // Store is the server's memory and database. It is safe for concurrent use.
 type Store struct {
-	mu        sync.Mutex
-	db        *sql.DB
-	now       func() time.Time
-	idleAfter time.Duration
-	hourlyUSD float64
-	nodes     map[string]*nodeState
-	covered   time.Time // end of the last time counted as observed
-	pruned    time.Time
+	mu          sync.Mutex
+	db          *sql.DB
+	now         func() time.Time
+	idleAfter   time.Duration
+	hourlyPrice float64
+	currency    string
+	nodes       map[string]*nodeState
+	covered     time.Time // end of the last time counted as observed
+	pruned      time.Time
 }
 
 // Open opens or creates the database at path. now is the clock; agent clocks
 // are not trusted.
-func Open(path string, idleAfter time.Duration, hourlyUSD float64, now func() time.Time) (*Store, error) {
+func Open(path string, idleAfter time.Duration, hourlyPrice float64, currency string, now func() time.Time) (*Store, error) {
 	db, err := openDB(path)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{
-		db:        db,
-		now:       now,
-		idleAfter: idleAfter,
-		hourlyUSD: hourlyUSD,
-		nodes:     map[string]*nodeState{},
+		db:          db,
+		now:         now,
+		idleAfter:   idleAfter,
+		hourlyPrice: hourlyPrice,
+		currency:    currency,
+		nodes:       map[string]*nodeState{},
 	}
 	if err := s.pruneDB(now()); err != nil {
 		db.Close()
@@ -240,7 +242,7 @@ func (s *Store) Overview() (api.Overview, error) {
 	now := s.now()
 	s.prune(now)
 
-	o := api.Overview{UpdatedAt: now.UTC(), GPUHourlyUSD: s.hourlyUSD, Nodes: s.snapshot(now)}
+	o := api.Overview{UpdatedAt: now.UTC(), Currency: s.currency, GPUHourlyPrice: s.hourlyPrice, Nodes: s.snapshot(now)}
 	t := &o.Totals
 	for _, n := range o.Nodes {
 		if n.State == api.StateOffline {
@@ -256,11 +258,11 @@ func (s *Store) Overview() (api.Overview, error) {
 			}
 		}
 	}
-	t.IdleCostPerHourUSD = float64(t.Idle) * s.hourlyUSD
+	t.IdleCostPerHour = float64(t.Idle) * s.hourlyPrice
 	var observed, idle float64
 	err := s.db.QueryRow(`SELECT total(observed_s), total(idle_s), total(idle_kwh) FROM fleet WHERE hour >= ?`,
 		oldestHour(now)).Scan(&observed, &idle, &t.IdleKWh)
-	t.WastedUSD = idle / 3600 * s.hourlyUSD
+	t.WastedCost = idle / 3600 * s.hourlyPrice
 	t.ObservedSec = int64(observed)
 	return o, err
 }
@@ -293,8 +295,8 @@ func (s *Store) Recommendations() api.Recommendations {
 		rise /= float64(count)
 	}
 	return api.Recommendations{Items: advisor.Advise(advisor.Input{
-		Nodes:        s.snapshot(now),
-		UtilRise:     rise,
-		GPUHourlyUSD: s.hourlyUSD,
+		Nodes:          s.snapshot(now),
+		UtilRise:       rise,
+		GPUHourlyPrice: s.hourlyPrice,
 	})}
 }

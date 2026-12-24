@@ -1,5 +1,5 @@
 import type { Recommendation, RecType } from "@/lib/types";
-import { power, usd } from "@/lib/format";
+import { money, power } from "@/lib/format";
 
 const KIND: Record<RecType, string> = {
   power_cap: "Limit power",
@@ -8,7 +8,7 @@ const KIND: Record<RecType, string> = {
   keep_awake: "Keep awake",
 };
 
-export default function Advice({ items }: { items: Recommendation[] }) {
+export default function Advice({ items, currency }: { items: Recommendation[]; currency: string }) {
   return (
     <section aria-labelledby="advice-h">
       <h2 id="advice-h">Advice</h2>
@@ -24,9 +24,9 @@ export default function Advice({ items }: { items: Recommendation[] }) {
                 <h3>{r.title}</h3>
                 <p>{r.reason}</p>
               </div>
-              {(r.estSavingUSDPerHour > 0 || r.estSavingW > 0) && (
+              {(r.estSavingPerHour > 0 || r.estSavingW > 0) && (
                 <p className="saving">
-                  {r.estSavingUSDPerHour > 0 && <span>{usd(r.estSavingUSDPerHour)} / h</span>}
+                  {r.estSavingPerHour > 0 && <span>{money(r.estSavingPerHour, currency)} / h</span>}
                   {r.estSavingW > 0 && <span>{power(r.estSavingW)}</span>}
                   <small>estimated saving</small>
                 </p>

@@ -21,10 +21,10 @@ type clock struct{ t time.Time }
 func (c *clock) now() time.Time          { return c.t }
 func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
-// open opens the database at path with a price of 1 USD per GPU second.
+// open opens the database at path with a price of 1 EUR per GPU second.
 func open(t *testing.T, path string, c *clock) *Store {
 	t.Helper()
-	s, err := Open(path, time.Minute, 3600, c.now)
+	s, err := Open(path, time.Minute, 3600, "EUR", c.now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,17 +162,17 @@ func TestStatesAndMoney(t *testing.T) {
 	}
 	o = get[api.Overview](t, h, "/v1/overview")
 	g := o.Nodes[0].GPUs[1]
-	if g.State != api.StateIdle || g.IdleSinceSec != 70 || o.Totals.Idle != 1 || o.Totals.IdleCostPerHourUSD != 3600 {
+	if g.State != api.StateIdle || g.IdleSinceSec != 70 || o.Totals.Idle != 1 || o.Totals.IdleCostPerHour != 3600 {
 		t.Fatalf("idle: %+v", o)
 	}
-	if math.Abs(o.Totals.WastedUSD-10) > 1e-9 || math.Abs(o.Totals.IdleKWh-0.001) > 1e-9 || o.Totals.ObservedSec != 70 {
+	if math.Abs(o.Totals.WastedCost-10) > 1e-9 || math.Abs(o.Totals.IdleKWh-0.001) > 1e-9 || o.Totals.ObservedSec != 70 {
 		t.Fatalf("money: %+v", o.Totals)
 	}
 
 	// Offline: nothing accumulates, no totals, no advice.
 	c.advance(time.Hour)
 	o = get[api.Overview](t, h, "/v1/overview")
-	if o.Nodes[0].State != api.StateOffline || o.Totals.GPUs != 0 || math.Abs(o.Totals.WastedUSD-10) > 1e-9 {
+	if o.Nodes[0].State != api.StateOffline || o.Totals.GPUs != 0 || math.Abs(o.Totals.WastedCost-10) > 1e-9 {
 		t.Fatalf("offline: %+v", o)
 	}
 	if r := get[api.Recommendations](t, h, "/v1/recommendations"); len(r.Items) != 0 {
@@ -181,14 +181,14 @@ func TestStatesAndMoney(t *testing.T) {
 	// Back again: the gap is not counted and idleness starts over.
 	send(t, h, "a", 90, 0)
 	o = get[api.Overview](t, h, "/v1/overview")
-	if o.Nodes[0].GPUs[1].State != api.StateCooling || math.Abs(o.Totals.WastedUSD-10) > 1e-9 {
+	if o.Nodes[0].GPUs[1].State != api.StateCooling || math.Abs(o.Totals.WastedCost-10) > 1e-9 {
 		t.Fatalf("back: %+v", o)
 	}
 
 	// After 24 h the node leaves the list, but the totals stay for 30 days.
 	c.advance(25 * time.Hour)
 	o = get[api.Overview](t, h, "/v1/overview")
-	if len(o.Nodes) != 0 || math.Abs(o.Totals.WastedUSD-10) > 1e-9 || o.Totals.ObservedSec != 70 {
+	if len(o.Nodes) != 0 || math.Abs(o.Totals.WastedCost-10) > 1e-9 || o.Totals.ObservedSec != 70 {
 		t.Fatalf("a day later: %+v", o)
 	}
 }
@@ -282,7 +282,7 @@ func TestPersistence(t *testing.T) {
 	idleFor(t, c, h, "a", 2*time.Minute) // idle from 60 s: 60 s counted
 	before := get[api.Overview](t, h, "/v1/overview").Totals
 	points := len(get[api.History](t, h, "/v1/history").Points)
-	if before.WastedUSD != 60 || before.ObservedSec != 120 || points != 13 {
+	if before.WastedCost != 60 || before.ObservedSec != 120 || points != 13 {
 		t.Fatalf("before: %+v, %d points", before, points)
 	}
 	if err := s.Close(); err != nil {
@@ -296,7 +296,7 @@ func TestPersistence(t *testing.T) {
 	h = Handler(open(t, path, c), "")
 	send(t, h, "a", 90, 0)
 	after := get[api.Overview](t, h, "/v1/overview").Totals
-	if after.WastedUSD != 60 || after.IdleKWh != before.IdleKWh || after.ObservedSec != 120 {
+	if after.WastedCost != 60 || after.IdleKWh != before.IdleKWh || after.ObservedSec != 120 {
 		t.Fatalf("after restart: %+v", after)
 	}
 	if p := get[api.History](t, h, "/v1/history").Points; len(p) != points+1 {
@@ -331,7 +331,7 @@ func TestRetention(t *testing.T) {
 	idleFor(t, c, h, "old", 2*time.Minute)
 
 	c.advance(29 * 24 * time.Hour)
-	if o := get[api.Overview](t, h, "/v1/overview").Totals; o.WastedUSD != 60 {
+	if o := get[api.Overview](t, h, "/v1/overview").Totals; o.WastedCost != 60 {
 		t.Fatalf("day 29: %+v", o)
 	}
 	if p := get[api.History](t, h, "/v1/history?minutes=43200").Points; len(p) == 0 {
@@ -339,7 +339,7 @@ func TestRetention(t *testing.T) {
 	}
 
 	c.advance(2 * 24 * time.Hour)
-	if o := get[api.Overview](t, h, "/v1/overview").Totals; o.WastedUSD != 0 || o.ObservedSec != 0 {
+	if o := get[api.Overview](t, h, "/v1/overview").Totals; o.WastedCost != 0 || o.ObservedSec != 0 {
 		t.Fatalf("day 31: %+v", o)
 	}
 	send(t, h, "new", 90) // a write prunes the database
@@ -393,9 +393,9 @@ func TestReport(t *testing.T) {
 		"<td>Nodes</td><td>1</td>",
 		"<td>GPUs</td><td>1</td>",
 		"(50.0 %)",
-		"<td>60.00 USD</td>",
+		"<td>60.00 EUR</td>",
 		"<td>0.01 kWh</td>",
-		"<td>3600.00 USD</td>",
+		"<td>3600.00 EUR</td>",
 		"below 5 % for 1m0s",
 	} {
 		if !strings.Contains(page, want) {

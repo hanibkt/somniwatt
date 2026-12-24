@@ -48,22 +48,23 @@ type Node struct {
 
 // Totals covers online nodes.
 type Totals struct {
-	GPUs               int     `json:"gpus"`
-	Busy               int     `json:"busy"` // busy or cooling
-	Idle               int     `json:"idle"`
-	PowerW             float64 `json:"powerW"`
-	IdleCostPerHourUSD float64 `json:"idleCostPerHourUSD"`
-	WastedUSD          float64 `json:"wastedUSD"`
-	IdleKWh            float64 `json:"idleKWh"`
-	ObservedSec        int64   `json:"observedSec"`
+	GPUs            int     `json:"gpus"`
+	Busy            int     `json:"busy"` // busy or cooling
+	Idle            int     `json:"idle"`
+	PowerW          float64 `json:"powerW"`
+	IdleCostPerHour float64 `json:"idleCostPerHour"`
+	WastedCost      float64 `json:"wastedCost"`
+	IdleKWh         float64 `json:"idleKWh"`
+	ObservedSec     int64   `json:"observedSec"`
 }
 
 // Overview answers GET /v1/overview. Nodes are sorted by name.
 type Overview struct {
-	UpdatedAt    time.Time `json:"updatedAt"`
-	GPUHourlyUSD float64   `json:"gpuHourlyUSD"`
-	Totals       Totals    `json:"totals"`
-	Nodes        []Node    `json:"nodes"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+	Currency       string    `json:"currency"` // ISO 4217 code of every amount
+	GPUHourlyPrice float64   `json:"gpuHourlyPrice"`
+	Totals         Totals    `json:"totals"`
+	Nodes          []Node    `json:"nodes"`
 }
 
 // Point is the fleet at one moment.
@@ -89,14 +90,14 @@ const (
 
 // Recommendation is advice only; nothing is executed.
 type Recommendation struct {
-	ID                  string  `json:"id"`
-	Type                string  `json:"type"`
-	Node                string  `json:"node,omitempty"`
-	GPUIndex            *int    `json:"gpuIndex,omitempty"`
-	Title               string  `json:"title"`
-	Reason              string  `json:"reason"`
-	EstSavingUSDPerHour float64 `json:"estSavingUSDPerHour"`
-	EstSavingW          float64 `json:"estSavingW"`
+	ID               string  `json:"id"`
+	Type             string  `json:"type"`
+	Node             string  `json:"node,omitempty"`
+	GPUIndex         *int    `json:"gpuIndex,omitempty"`
+	Title            string  `json:"title"`
+	Reason           string  `json:"reason"`
+	EstSavingPerHour float64 `json:"estSavingPerHour"`
+	EstSavingW       float64 `json:"estSavingW"`
 }
 
 // Recommendations answers GET /v1/recommendations.
