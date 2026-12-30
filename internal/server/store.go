@@ -205,7 +205,7 @@ func (s *Store) Add(r api.Report) error {
 		n.recent = nil
 	}
 	// Samples closer than a second replace each other, which bounds the slice.
-	if l := len(n.recent); l > 1 && now.Sub(n.recent[l-2].at) < time.Second {
+	if l := len(n.recent); l > 0 && now.Sub(n.recent[l-1].at) < time.Second {
 		n.recent = n.recent[:l-1]
 	}
 	n.recent = append(n.recent, utilSample{now, sum, len(gpus)})
